@@ -225,6 +225,9 @@ export class LoadScheduler {
 
   /** True while any enabled prefetch rule holds prefetch back. */
   private _prefetchBlocked(): boolean {
+    // No room a prefetched node could keep: it would be evicted on arrival,
+    // re-dispatched by the next pass, and fetched and decoded again, forever.
+    if (this._cache.pinnedFull) return true;
     if (this._o.decodeBackpressure && this._pool.backlog > 0) return true;
     if (this._o.prefetchIdleOnly) {
       for (const key of this._pendingKeys) if (this._wantedKeys.has(key)) return true;

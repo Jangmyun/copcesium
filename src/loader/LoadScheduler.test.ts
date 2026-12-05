@@ -68,6 +68,33 @@ describe('LoadScheduler prefetch cancel grace', () => {
   });
 });
 
+// With pinned nodes filling the cache, a prefetched node was evicted on
+// arrival and fetched again by the next pass, without end.
+describe('LoadScheduler prefetch with a full cache', () => {
+  it('does not prefetch while pinned nodes fill the cache', () => {
+    const fetch = vi.fn(() => Object.assign(new Promise<Uint8Array>(() => {}), { cancel: vi.fn() }));
+    const scheduler = new LoadScheduler({
+      options: {
+        decodeBackpressure: false,
+        prefetchIdleOnly: false,
+        proj: 'EPSG:4326',
+        projDef: null,
+        geoidOffset: 0,
+        zFactor: 1,
+      },
+      nodes: { k: { pointCount: 1, pointDataOffset: 0, pointDataLength: 1 } },
+      rangeFetcher: { fetch },
+      workerPool: { concurrency: 5, backlog: 0 },
+      nodeCache: { peek: () => undefined, pinnedFull: true },
+      stages: { record: () => {} },
+      isDestroyed: () => false,
+      isSelected: () => false,
+    } as unknown as LoadSchedulerDeps);
+    scheduler.commit(new Set(), [], new Set(['k']));
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe('LoadScheduler eye-dome lighting', () => {
   it('hands the shared EDL to every node primitive it creates', async () => {
     const loadNode = await import('./loadNode');

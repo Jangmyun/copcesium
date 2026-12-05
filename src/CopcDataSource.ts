@@ -375,6 +375,10 @@ export class CopcDataSource {
       camera.flyToBoundingSphere(rootSphere, {
         offset: new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-45), initRange),
         complete: resolve,
+        // A flight interrupted by the user (drag, scroll) or by another camera
+        // call is cancelled instead of completed; without this the promise,
+        // and `load()` awaiting it under `autoFrame`, never settled.
+        cancel: resolve,
       });
     });
   }

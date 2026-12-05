@@ -82,6 +82,23 @@ export class NodeCache {
   }
 
   /**
+   * True when pinned nodes alone fill a budget, so an unpinned node inserted
+   * now would be the only thing `set()` could evict and would leave again at
+   * once. Prefetch checks this rather than fetch and decode for nothing.
+   */
+  get pinnedFull(): boolean {
+    let count = 0;
+    let bytes = 0;
+    for (const key of this.pinned) {
+      const node = this.nodes.get(key);
+      if (!node) continue;
+      count++;
+      bytes += this._nodeBytes(node);
+    }
+    return count >= this.maxNodes || (this.maxBytes !== undefined && bytes >= this.maxBytes);
+  }
+
+  /**
    * Evicts unpinned nodes until both budgets hold again. `set()` already does
    * this on every insert; call it after `pin()` too when the budget should
    * also be restored as soon as nodes leave the screen, rather than at the
