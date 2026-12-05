@@ -16,7 +16,13 @@
 import { Copc } from 'copc';
 import type { Hierarchy } from 'copc';
 import { emptyInvalidNodes, maxNodeDepth, type CopcHierarchy } from './hierarchy';
-import { backoffMs, isRetryable, MAX_PAGE_LOAD_ATTEMPTS, PAGE_RETRY_BASE_MS } from './retryPolicy';
+import {
+  backoffMs,
+  FAILURE_RESET_MS,
+  isRetryable,
+  MAX_PAGE_LOAD_ATTEMPTS,
+  PAGE_RETRY_BASE_MS,
+} from './retryPolicy';
 import { createCountingGetter } from './TransferCounter';
 
 // MAX_PAGE_LOAD_ATTEMPTS (from retryPolicy.ts) is the total attempts per
@@ -31,12 +37,12 @@ import { createCountingGetter } from './TransferCounter';
 // few hundred milliseconds, so a one-second network blip would exhaust the
 // budget and drop the subtree for good. These spread the attempts the way
 // RangeFetcher's backoff does, but longer: a give-up here is permanent for the
-// session, whereas a failed node load is simply re-requested by the next pass.
+// session, whereas a failed node load is retried by a later pass after its own
+// backoff (see LoadScheduler).
 // (PAGE_RETRY_BASE_MS lives in retryPolicy.ts.)
 // Failures far enough apart are unrelated incidents, not one page going bad:
 // without this, three isolated blips across a long session would still add up
-// to a permanent give-up.
-const PAGE_FAILURE_RESET_MS = 60_000;
+// to a permanent give-up (FAILURE_RESET_MS, shared with node loads).
 
 export class HierarchyPager {
   readonly nodes: Hierarchy.Node.Map;
@@ -105,7 +111,7 @@ export class HierarchyPager {
       this._onLoaded();
     } catch (err) {
       const now = performance.now();
-      const recent = failure && now - failure.at < PAGE_FAILURE_RESET_MS;
+      const recent = failure && now - failure.at < FAILURE_RESET_MS;
       const attempts = recent ? failure.count + 1 : 1;
       this._pageFailures.set(key, { count: attempts, at: now });
       // A settled 4xx (e.g. 404 on a removed page, 416 on a bad range) never

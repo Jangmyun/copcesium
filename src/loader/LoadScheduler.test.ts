@@ -158,3 +158,101 @@ describe('LoadScheduler compressed-bytes cache', () => {
     expect(scheduler.compressedHits).toBe(0);
   });
 });
+
+// A node whose load failed used to be requested again by the very next pass,
+// for as long as it stayed selected; under requestRenderMode nothing rendered
+// that pass at all, so a failed or cancelled node could stay missing.
+describe('LoadScheduler failed and cancelled loads', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function makeFailing(error: Error) {
+    const fetch = vi.fn(() => Object.assign(Promise.reject(error), { cancel: vi.fn() }));
+    const requestRender = vi.fn();
+    const onSettled = vi.fn();
+    const scheduler = new LoadScheduler({
+      options: {
+        decodeBackpressure: false,
+        prefetchIdleOnly: false,
+        proj: 'EPSG:4326',
+        projDef: null,
+        geoidOffset: 0,
+        zFactor: 1,
+      },
+      viewer: { scene: { requestRender } },
+      nodes: { k: { pointCount: 1, pointDataOffset: 0, pointDataLength: 1 } },
+      rangeFetcher: { fetch },
+      workerPool: { concurrency: 5, backlog: 0 },
+      nodeCache: { peek: () => undefined },
+      stages: { record: () => {} },
+      isDestroyed: () => false,
+      isSelected: () => true,
+      onSettled,
+    } as unknown as LoadSchedulerDeps);
+    scheduler.commit(new Set(['k']), [], new Set());
+    return { scheduler, fetch, requestRender, onSettled };
+  }
+
+  it('holds a failed node back for a doubling delay, then asks for a frame', async () => {
+    const { scheduler, requestRender, onSettled } = makeFailing(new Error('network'));
+    await scheduler.load('k');
+    expect(scheduler.isHeldBack('k')).toBe(true);
+    requestRender.mockClear();
+    onSettled.mockClear();
+
+    vi.advanceTimersByTime(999);
+    expect(scheduler.isHeldBack('k')).toBe(true);
+    expect(requestRender).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(scheduler.isHeldBack('k')).toBe(false);
+    expect(requestRender).toHaveBeenCalledTimes(1);
+    expect(onSettled).toHaveBeenCalledTimes(1);
+
+    await scheduler.load('k'); // second failure in a row: 2 s
+    vi.advanceTimersByTime(1999);
+    expect(scheduler.isHeldBack('k')).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(scheduler.isHeldBack('k')).toBe(false);
+  });
+
+  it('logs the first failure of a streak only', async () => {
+    const { scheduler } = makeFailing(new Error('network'));
+    await scheduler.load('k');
+    vi.advanceTimersByTime(1000);
+    await scheduler.load('k');
+    expect(console.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up for good on an error no retry can fix', async () => {
+    const { scheduler, requestRender } = makeFailing(
+      Object.assign(new Error('gone'), { status: 404 }),
+    );
+    await scheduler.load('k');
+    requestRender.mockClear();
+    vi.advanceTimersByTime(120_000);
+    expect(scheduler.isHeldBack('k')).toBe(true);
+    expect(requestRender).not.toHaveBeenCalled();
+  });
+
+  it('keeps a held-back node out of prefetch', async () => {
+    const { scheduler, fetch } = makeFailing(new Error('network'));
+    await scheduler.load('k');
+    fetch.mockClear();
+    scheduler.commit(new Set(), [], new Set(['k']));
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('asks for a frame when a cancelled load is still selected', async () => {
+    const abort = Object.assign(new Error('aborted'), { name: 'AbortError' });
+    const { scheduler, requestRender } = makeFailing(abort);
+    await scheduler.load('k');
+    expect(requestRender).toHaveBeenCalledTimes(1);
+    expect(scheduler.isHeldBack('k')).toBe(false);
+  });
+});
