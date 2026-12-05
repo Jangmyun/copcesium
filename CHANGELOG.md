@@ -113,6 +113,15 @@ All notable changes to this project are documented here. This project follows
   false northing 550 km). A file in 5176 landed about 350 km west, one in
   5175 about 175 km east. 5173 (Modified West Belt) was missing and is
   added.
+- **Wrong `zFactor`/`xyFactor` for WKT2 CRSs in feet and for compound CRSs
+  with mixed units.** The unit was the first `LENGTHUNIT` in the WKT, which
+  in WKT2 is the ellipsoid's metre, so a WKT2 CRS in feet read as metres
+  (heights 3.28× too tall). For a compound CRS the vertical CRS's unit was
+  used for both factors, so UTM metres over a height in feet shrank every
+  node's bounding sphere 3.28× (nodes culled while on screen, LoD too
+  coarse), and feet over metres inflated them. `xyFactor` now comes from the
+  horizontal CRS and `zFactor` from the vertical one, each from its axes'
+  unit.
 
 ## [1.4.3] - 2026-11-16
 

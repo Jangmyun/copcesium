@@ -11,6 +11,8 @@ import proj4 from 'proj4';
 import { lookupEpsg } from './projections';
 import type { CrsDetectionResult } from '../types';
 
+const HORIZONTAL_KEYWORDS = ['PROJCS[', 'GEOGCS[', 'PROJCRS[', 'GEOGCRS['];
+
 /**
  * Extracts the inner PROJCS/GEOGCS block from a
  * COMPD_CS["...", PROJCS[...], VERT_CS[...]] string via bracket counting.
@@ -19,9 +21,29 @@ import type { CrsDetectionResult } from '../types';
 function extractInnerCrs(wkt: string): string {
   const upper = wkt.trim().toUpperCase();
   if (!upper.startsWith('COMPD_CS')) return wkt;
+  return extractBlock(wkt, HORIZONTAL_KEYWORDS) ?? wkt;
+}
 
-  // Look for the start position of a PROJCS or GEOGCS block
-  for (const kw of ['PROJCS[', 'GEOGCS[', 'PROJCRS[', 'GEOGCRS[']) {
+/**
+ * The horizontal and vertical CRS blocks a compound WKT (WKT1 `COMPD_CS` or
+ * WKT2 `COMPOUNDCRS`) is made of, for reading each one's unit; null parts for
+ * any other WKT.
+ */
+function compoundParts(wkt: string): { horizontal: string | null; vertical: string | null } {
+  const upper = wkt.trim().toUpperCase();
+  if (!upper.startsWith('COMPD_CS') && !upper.startsWith('COMPOUNDCRS')) {
+    return { horizontal: null, vertical: null };
+  }
+  return {
+    horizontal: extractBlock(wkt, HORIZONTAL_KEYWORDS),
+    vertical: extractBlock(wkt, ['VERT_CS[', 'VERTCRS[', 'VERTICALCRS[']),
+  };
+}
+
+/** The first block opened by one of `keywords` (tried in order), found by bracket counting. */
+function extractBlock(wkt: string, keywords: string[]): string | null {
+  const upper = wkt.toUpperCase();
+  for (const kw of keywords) {
     const idx = upper.indexOf(kw);
     if (idx < 0) continue;
     let depth = 0;
@@ -33,16 +55,19 @@ function extractInnerCrs(wkt: string): string {
       }
     }
   }
-  return wkt;
+  return null;
 }
 
 /**
- * Extracts the linear unit factor (m/unit) from a WKT string.
+ * Extracts the linear unit factor (m/unit) of one CRS block: the last unit in
+ * it, which is its axes' unit. Earlier ones belong to the ellipsoid (WKT2's
+ * `LENGTHUNIT["metre",1]` inside `ELLIPSOID`), the base geographic CRS
+ * (degrees, skipped by the 0.05 floor) or projection parameters.
  */
-function extractLinearUnit(wkt: string): number {
-  const lenMatch = wkt.match(/LENGTHUNIT\s*\[\s*"[^"]*"\s*,\s*([\d.]+(?:[eE][+-]?\d+)?)/i);
-  if (lenMatch) {
-    const f = parseFloat(lenMatch[1]);
+function extractLinearUnit(wkt: string): number | null {
+  const lengthUnits = [...wkt.matchAll(/LENGTHUNIT\s*\[\s*"[^"]*"\s*,\s*([\d.]+(?:[eE][+-]?\d+)?)/gi)];
+  for (let i = lengthUnits.length - 1; i >= 0; i--) {
+    const f = parseFloat(lengthUnits[i][1]);
     if (f > 0) return f;
   }
   const allUnits = [...wkt.matchAll(/\bUNIT\s*\[\s*"[^"]*"\s*,\s*([\d.]+(?:[eE][+-]?\d+)?)/gi)];
@@ -50,7 +75,7 @@ function extractLinearUnit(wkt: string): number {
     const f = parseFloat(allUnits[i][1]);
     if (f >= 0.05) return f;
   }
-  return 1.0;
+  return null;
 }
 
 /**
@@ -122,7 +147,11 @@ export function detectCrs(wkt: string | undefined, url: string): CrsDetectionRes
     return { proj: 'EPSG:4326', projDef: null, zFactor: 1.0, xyFactor: 111320 };
   }
 
-  const zFactor = extractLinearUnit(trimmed);
+  // Horizontal and vertical units can differ (UTM metres over NAVD88 feet), so
+  // each factor is read from its own CRS block, not from the compound whole.
+  const parts = compoundParts(trimmed);
+  const xyFactor = extractLinearUnit(parts.horizontal ?? crsWkt) ?? 1.0;
+  const zFactor = (parts.vertical ? extractLinearUnit(parts.vertical) : null) ?? xyFactor;
   const proj = `CRS:${url.replace(/\W+/g, '_')}`;
 
   let parsed = false;
@@ -134,19 +163,19 @@ export function detectCrs(wkt: string | undefined, url: string): CrsDetectionRes
     // WKT2 or an unsupported format → fall through to step 2
   }
   if (parsed) {
-    if (!lacksDatumShift(proj)) return { proj, projDef: crsWkt, zFactor, xyFactor: zFactor };
+    if (!lacksDatumShift(proj)) return { proj, projDef: crsWkt, zFactor, xyFactor };
     // The WKT parsed but left the datum shift out. The local table carries
     // the published TOWGS84 for some of these (Korean 1985, RD New…).
     const tableDef = lookupEpsg(extractEpsgCode(crsWkt) ?? '');
     if (tableDef && hasDatumShift(tableDef)) {
       proj4.defs(proj, tableDef);
-      return { proj, projDef: tableDef, zFactor, xyFactor: zFactor };
+      return { proj, projDef: tableDef, zFactor, xyFactor };
     }
     return {
       proj,
       projDef: crsWkt,
       zFactor,
-      xyFactor: zFactor,
+      xyFactor,
       warning:
         'The CRS datum has no TOWGS84 in the file and none is known locally, so it is converted to WGS84 ' +
         'with no datum shift; positions may be off by up to several hundred meters. ' +
@@ -163,7 +192,7 @@ export function detectCrs(wkt: string | undefined, url: string): CrsDetectionRes
     const proj4Def = lookupEpsg(epsgCode);
     if (proj4Def) {
       proj4.defs(proj, proj4Def);
-      return { proj, projDef: proj4Def, zFactor, xyFactor: zFactor };
+      return { proj, projDef: proj4Def, zFactor, xyFactor };
     }
   }
 

@@ -90,6 +90,42 @@ describe('detectCrs', () => {
     );
   });
 
+  // The first LENGTHUNIT in a WKT2 PROJCRS is the ellipsoid's metre; the
+  // axes' unit is the last one.
+  it('reads the axis unit of a WKT2 projected CRS, not its ellipsoid unit', () => {
+    const wkt =
+      'PROJCRS["NAD83 / California zone 5 (ftUS)",BASEGEOGCRS["NAD83",DATUM["North American Datum 1983",' +
+      'ELLIPSOID["GRS 1980",6378137,298.257222101,LENGTHUNIT["metre",1]]],' +
+      'PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]]],GARBAGE,' +
+      'CS[Cartesian,2],AXIS["easting (X)",east,ORDER[1],LENGTHUNIT["US survey foot",0.304800609601219]],' +
+      'AXIS["northing (Y)",north,ORDER[2],LENGTHUNIT["US survey foot",0.304800609601219]],ID["EPSG",2229]]';
+
+    const result = detectCrs(wkt, SAMPLE_URL);
+
+    expect(result).not.toBeNull();
+    expect(result!.xyFactor).toBeCloseTo(0.3048006096, 8);
+    expect(result!.zFactor).toBeCloseTo(0.3048006096, 8);
+  });
+
+  it('takes xyFactor from the horizontal CRS and zFactor from the vertical one in a COMPD_CS', () => {
+    const metresOverFeet =
+      'COMPD_CS["Korea 2000 / Central Belt 2010 + height (ft)", ' +
+      'PROJCS["Horiz", GARBAGE, UNIT["metre",1], AUTHORITY["EPSG","5186"]], ' +
+      'VERT_CS["Vert", VERT_DATUM["d",2005], UNIT["foot",0.3048]]]';
+    const feetOverMetres =
+      'COMPD_CS["NAD83 / California zone 5 (ftUS) + height (m)", ' +
+      'PROJCS["Horiz", GARBAGE, UNIT["US survey foot",0.304800609601219], AUTHORITY["EPSG","2229"]], ' +
+      'VERT_CS["Vert", VERT_DATUM["d",2005], UNIT["metre",1]]]';
+
+    const a = detectCrs(metresOverFeet, SAMPLE_URL)!;
+    expect(a.xyFactor).toBe(1);
+    expect(a.zFactor).toBe(0.3048);
+
+    const b = detectCrs(feetOverMetres, SAMPLE_URL)!;
+    expect(b.xyFactor).toBeCloseTo(0.3048006096, 8);
+    expect(b.zFactor).toBe(1);
+  });
+
   it('takes the projected CRS code, not the spheroid code that comes first in WKT1', () => {
     // GARBAGE keeps proj4 from parsing it, so this goes through the table
     // lookup; the first AUTHORITY in the string is the SPHEROID's (7019).
