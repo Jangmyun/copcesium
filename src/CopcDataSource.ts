@@ -78,6 +78,14 @@ function validateCompressedCacheBytes(value: number): number {
   return value;
 }
 
+/** For live setters whose NaN or Infinity would blank the cloud with no error. */
+function validateFinite(name: string, value: number, positive = false): number {
+  if (!Number.isFinite(value) || (positive && value <= 0)) {
+    throw new RangeError(`${name} must be a ${positive ? 'positive ' : ''}finite number, got ${value}`);
+  }
+  return value;
+}
+
 function validateEdlRadius(value: number): number {
   if (!Number.isFinite(value) || value <= 0) {
     throw new RangeError(`eyeDomeLightingRadius must be a positive finite number, got ${value}`);
@@ -314,7 +322,10 @@ export class CopcDataSource {
     options: CopcDataSourceOptions = {},
     workerPool?: WorkerPool,
   ): Promise<CopcDataSource> {
-    const resolved: ResolvedOptions = { ...DEFAULT_OPTIONS, ...options };
+    // An option passed as `undefined` (forwarded from a config or UI object)
+    // means "not set", not "replace the default with undefined".
+    const given = Object.fromEntries(Object.entries(options).filter(([, v]) => v !== undefined));
+    const resolved: ResolvedOptions = { ...DEFAULT_OPTIONS, ...given };
     // NaN would otherwise flow into every point's height and blank the cloud
     // with no error.
     if (!Number.isFinite(resolved.geoidOffset)) {
@@ -680,7 +691,7 @@ export class CopcDataSource {
     return this._styleCtl.pixelSize;
   }
   set pixelSize(value: number) {
-    this._styleCtl.pixelSize = value;
+    this._styleCtl.pixelSize = validateFinite('pixelSize', value, true);
   }
 
   /** How `gl_PointSize` is computed. Shared live by every loaded primitive (no reload needed). */
@@ -805,6 +816,7 @@ export class CopcDataSource {
     return this._styleCtl.heightOffset;
   }
   set heightOffset(value: number) {
+    validateFinite('heightOffset', value);
     this._styleCtl.heightOffset = value;
     // Culling, LoD selection and the EDL composite test the spheres where the
     // points are drawn, so they move too (#229).
@@ -854,7 +866,7 @@ export class CopcDataSource {
     return this._options.sseThreshold;
   }
   set sseThreshold(value: number) {
-    this._options.sseThreshold = value;
+    this._options.sseThreshold = validateFinite('sseThreshold', value, true);
     this._lodDirty = true;
     void this._updateLoD();
   }
