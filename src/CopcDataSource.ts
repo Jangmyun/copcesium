@@ -194,6 +194,8 @@ export class CopcDataSource {
   private _isUpdating = false;
   private _pendingUpdate = false;
   private _lastUpdateTime = 0;
+  /** Timer for the frame `_armTrailingFrame` asks for; undefined when none is armed. */
+  private _trailingFrame: ReturnType<typeof setTimeout> | undefined;
   private _removeUpdateListener: () => void = () => {};
   private _removeMoveEndListener: () => void = () => {};
   private _removeMoveStartListener: () => void = () => {};
@@ -400,7 +402,11 @@ export class CopcDataSource {
     this._trackMotion();
 
     const now = performance.now();
-    if (now - this._lastUpdateTime < this._options.debounceMs) return;
+    const sinceLastPass = now - this._lastUpdateTime;
+    if (sinceLastPass < this._options.debounceMs) {
+      this._armTrailingFrame(this._options.debounceMs - sinceLastPass);
+      return;
+    }
     // A skipped tick still restarts the debounce clock. Otherwise the first
     // tick after an idle stretch runs a pass at once, on the very frame a
     // camera jump lands, and the passes after it fall out of step with
@@ -409,6 +415,24 @@ export class CopcDataSource {
     this._lastUpdateTime = now;
     if (skip) return;
     void this._updateLoD();
+  }
+
+  /** Under `requestRenderMode`, a frame inside the debounce window may be the
+   *  last one rendered for a while: a camera jump (setView, a zero-length
+   *  flight) renders one frame and then nothing until Cesium raises `moveEnd`
+   *  500 ms later. When that frame saw something a pass should act on, ask for
+   *  one more frame once the window has passed. */
+  private _armTrailingFrame(delayMs: number): void {
+    if (this._trailingFrame !== undefined || !this._viewer.scene.requestRenderMode) return;
+    const needed =
+      this._lodDirty ||
+      this._lodUnsettled ||
+      !sameView(this._lastViewSignature, this._currentViewSignature());
+    if (!needed) return;
+    this._trailingFrame = setTimeout(() => {
+      this._trailingFrame = undefined;
+      if (!this._destroyed) this._viewer.scene.requestRender();
+    }, delayMs);
   }
 
   /** `skipIdleLoD`: whether a pass could decide anything new. Conservative: any
@@ -921,6 +945,7 @@ export class CopcDataSource {
     this._removeUpdateListener();
     this._removeMoveEndListener();
     this._removeMoveStartListener();
+    clearTimeout(this._trailingFrame);
     this._rangeFetcher.destroy();
     if (this._ownsPool) this._workerPool.destroy();
     this._nodeCache.destroy();
