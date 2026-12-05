@@ -44,6 +44,9 @@ export interface WorkerCancelRequest {
 /** A `run()` result whose underlying task can be abandoned early. */
 export type CancellablePromise<T> = Promise<T> & { cancel: () => void };
 
+/** A `run()` result that can also change its task's priority while it waits. */
+export type PrioritizedPromise<T> = CancellablePromise<T> & { setPriority: (priority: number) => void };
+
 interface Task {
   id: number;
   message: unknown;
@@ -145,10 +148,11 @@ export class WorkerPool {
    *   equal priorities run in the order they were submitted. Default `0`, so
    *   callers that never pass it get plain FIFO.
    */
-  run<T>(message: unknown, transfer: Transferable[] = [], timeoutMs = 30_000, priority = 0): CancellablePromise<T> {
+  run<T>(message: unknown, transfer: Transferable[] = [], timeoutMs = 30_000, priority = 0): PrioritizedPromise<T> {
     if (this.destroyed) {
-      const rejected = Promise.reject(new Error('WorkerPool: run() called after destroy()')) as CancellablePromise<T>;
+      const rejected = Promise.reject(new Error('WorkerPool: run() called after destroy()')) as PrioritizedPromise<T>;
       rejected.cancel = () => {};
+      rejected.setPriority = () => {};
       return rejected;
     }
     let task!: Task;
@@ -165,9 +169,20 @@ export class WorkerPool {
         startedAt: null,
       };
       this._dispatch(task);
-    }) as CancellablePromise<T>;
+    }) as PrioritizedPromise<T>;
     promise.cancel = () => this._cancel(task);
+    promise.setPriority = (next) => this._setPriority(task, next);
     return promise;
+  }
+
+  /** Re-files a waiting task under its new priority; a running task just keeps the value. */
+  private _setPriority(task: Task, priority: number): void {
+    if (task.priority === priority) return;
+    task.priority = priority;
+    const index = this.queue.indexOf(task);
+    if (index === -1) return;
+    this.queue.splice(index, 1);
+    this._enqueue(task);
   }
 
   destroy(): void {
@@ -189,14 +204,18 @@ export class WorkerPool {
   private _dispatch(task: Task): void {
     const worker = this.idleWorkers.pop();
     if (!worker) {
-      // After every task of equal or higher priority, so equal priorities
-      // stay FIFO and an all-default pool behaves exactly as before.
-      const at = this.queue.findIndex((queued) => queued.priority < task.priority);
-      if (at === -1) this.queue.push(task);
-      else this.queue.splice(at, 0, task);
+      this._enqueue(task);
       return;
     }
     this._start(worker, task);
+  }
+
+  private _enqueue(task: Task): void {
+    // After every task of equal or higher priority, so equal priorities
+    // stay FIFO and an all-default pool behaves exactly as before.
+    const at = this.queue.findIndex((queued) => queued.priority < task.priority);
+    if (at === -1) this.queue.push(task);
+    else this.queue.splice(at, 0, task);
   }
 
   private _start(worker: Worker, task: Task): void {

@@ -101,6 +101,8 @@ export class LoadScheduler {
   /** Pending loads started as prefetch, and when each was first seen outside the prefetch set. */
   private readonly _prefetchLoads = new Set<string>();
   private readonly _absentSince = new Map<string, number>();
+  /** Raises a pending prefetch load's decode to visible priority (see `commit`). */
+  private readonly _promote = new Map<string, () => void>();
   /** Nodes whose last load failed, until one succeeds: how many times in a
    *  row, when last, and whether the error can never clear (a settled 4xx). */
   private readonly _failures = new Map<string, { count: number; at: number; permanent: boolean }>();
@@ -178,6 +180,10 @@ export class LoadScheduler {
    * were once deferred.
    */
   commit(wanted: Set<string>, deferred: string[], prefetchCandidates: Set<string>): void {
+    // A prefetch load the camera has now turned to is a visible load: the
+    // pass skipped it as pending, so without this its decode would still
+    // wait behind every other visible node.
+    for (const [key, promote] of this._promote) if (wanted.has(key)) promote();
     this._wantedKeys = wanted;
     this._deferredLoads = deferred;
     this._prefetchCandidates = prefetchCandidates;
@@ -319,6 +325,14 @@ export class LoadScheduler {
 
   async load(key: string, decodePriority = 0): Promise<void> {
     this._pendingKeys.add(key);
+    let setDecodePriority: ((priority: number) => void) | null = null;
+    if (decodePriority !== 0) {
+      this._promote.set(key, () => {
+        decodePriority = 0;
+        setDecodePriority?.(0);
+        this._promote.delete(key);
+      });
+    }
     try {
       // selectNodes() only ever returns keys it found present in the hierarchy nodes.
       const node = this._nodes[key]!;
@@ -362,6 +376,7 @@ export class LoadScheduler {
           ? this._pool.run<NodeRenderData>(payload, transfer)
           : this._pool.run<NodeRenderData>(payload, transfer, undefined, decodePriority);
       this._cancels.set(key, task.cancel);
+      setDecodePriority = task.setPriority;
       const decodeStart = performance.now();
       const renderData = await task;
       this._stages.record('decode', decodeStart);
@@ -410,6 +425,7 @@ export class LoadScheduler {
       this._cancels.delete(key);
       this._prefetchLoads.delete(key);
       this._absentSince.delete(key);
+      this._promote.delete(key);
       this._onSettled();
       if (!this._isDestroyed()) {
         // Still selected but not shown: a load cancelled after a pass had

@@ -567,6 +567,16 @@ describe('RangeFetcher', () => {
       await expect(unflushed).rejects.toThrow(/cancelled/);
       expect(counter.waste).toMatchObject({ cancelledBeforeSend: 2, abortedRequests: 0, abortedBytes: 0 });
     });
+
+    it('does not count an empty range as cancelled', async () => {
+      vi.stubGlobal('fetch', vi.fn());
+      const counter = new TransferCounter();
+      const fetcher = new RangeFetcher(url, 0, undefined, undefined, counter);
+
+      await expect(fetcher.fetch(5, 5)).resolves.toEqual(new Uint8Array(0));
+
+      expect(counter.waste.cancelledBeforeSend).toBe(0);
+    });
   });
 
   describe('response status', () => {
