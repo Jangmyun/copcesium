@@ -21,7 +21,15 @@ export class GpuInitBudget {
   private _used = 0;
   private _hiddenUsed = 0;
 
-  constructor(readonly limit: number) {}
+  /**
+   * @param onDeferred Called whenever a primitive is turned away, to ask for a
+   *   later frame. Under `requestRenderMode` nothing else would render one, and
+   *   the turned-away node would wait for the camera to move.
+   */
+  constructor(
+    readonly limit: number,
+    private readonly onDeferred: () => void = () => {},
+  ) {}
 
   /** Claims a slot for this frame; false means wait for a later frame. */
   tryAcquire(frameNumber: number, hidden: boolean): boolean {
@@ -30,11 +38,11 @@ export class GpuInitBudget {
       this._used = 0;
       this._hiddenUsed = 0;
     }
-    if (this._used >= this.limit) return false;
-    if (hidden) {
-      if (this._hiddenUsed >= 1) return false;
-      this._hiddenUsed++;
+    if (this._used >= this.limit || (hidden && this._hiddenUsed >= 1)) {
+      this.onDeferred();
+      return false;
     }
+    if (hidden) this._hiddenUsed++;
     this._used++;
     return true;
   }

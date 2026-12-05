@@ -122,6 +122,21 @@ All notable changes to this project are documented here. This project follows
   coarse), and feet over metres inflated them. `xyFactor` now comes from the
   horizontal CRS and `zFactor` from the vertical one, each from its axes'
   unit.
+- **Nodes held back by `maxGpuInitsPerFrame` stayed unuploaded under
+  `requestRenderMode`.** Only the arrival asked for a frame, so when several
+  nodes arrived together the ones over the per-frame cap (and hidden
+  pre-uploads past their one slot) waited for the camera to move, and the
+  coarser nodes they replace stayed on screen. A turned-away upload now asks
+  for another frame.
+- **An option passed as `undefined` replaced its default.** `load()` spread
+  the options over the defaults, so `{ pixelSize: undefined }` (typical when
+  forwarding a config or UI object) left `pixelSize`, `debounceMs` and the
+  like undefined and threw or misbehaved later. `undefined` now means "not
+  set".
+- The `heightOffset`, `pixelSize` and `sseThreshold` setters throw a
+  `RangeError` for NaN or Infinity (and the last two for values ≤ 0)
+  instead of blanking the cloud with no error.
+- `PointSizeMode` is exported from the package entry point.
 
 ## [1.4.3] - 2026-11-16
 

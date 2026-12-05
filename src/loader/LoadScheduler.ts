@@ -131,7 +131,9 @@ export class LoadScheduler {
     this._gpuBudget =
       deps.options.maxGpuInitsPerFrame === undefined
         ? null
-        : new GpuInitBudget(Math.max(1, deps.options.maxGpuInitsPerFrame));
+        : new GpuInitBudget(Math.max(1, deps.options.maxGpuInitsPerFrame), () =>
+            deps.viewer.scene.requestRender(),
+          );
     this._viewer = deps.viewer;
     this._copc = deps.copc;
     this._nodes = deps.nodes;

@@ -2012,6 +2012,47 @@ describe('CopcDataSource runtime API', () => {
     }).toThrow(RangeError);
   });
 
+  // NaN from a cleared text box (`parseFloat('')`) used to blank the cloud
+  // with no error: NaN spheres, matrices or comparisons.
+  it('heightOffset, pixelSize and sseThreshold setters reject values that would blank the cloud', async () => {
+    mockCopc(undefined);
+    const { viewer } = makeFakeViewer();
+    const ds = await CopcDataSource.load('https://example.com/sample.copc.laz', viewer);
+
+    for (const bad of [NaN, Infinity]) {
+      expect(() => {
+        ds.heightOffset = bad;
+      }).toThrow(RangeError);
+    }
+    for (const bad of [NaN, Infinity, 0, -1]) {
+      expect(() => {
+        ds.pixelSize = bad;
+      }).toThrow(RangeError);
+      expect(() => {
+        ds.sseThreshold = bad;
+      }).toThrow(RangeError);
+    }
+    ds.heightOffset = -12.5;
+    expect(ds.heightOffset).toBe(-12.5);
+  });
+
+  it('treats an option passed as undefined as not set', async () => {
+    mockCopc(undefined);
+    const { viewer } = makeFakeViewer();
+    const ds = await CopcDataSource.load('https://example.com/sample.copc.laz', viewer, {
+      debounceMs: undefined,
+      maxCacheNodes: undefined,
+      pixelSize: undefined,
+      autoFrame: undefined,
+    });
+
+    const opts = (ds as unknown as { _options: { debounceMs: number; maxCacheNodes: number } })._options;
+    expect(opts.debounceMs).toBeGreaterThan(0);
+    expect(opts.maxCacheNodes).toBeGreaterThan(0);
+    expect(ds.pixelSize).toBeGreaterThan(0);
+    expect(viewer.scene.camera.flyToBoundingSphere).toHaveBeenCalledTimes(1); // autoFrame default
+  });
+
   it('minPixelSize/maxPixelSize setters reject a bound that would invert the pair', async () => {
     mockCopc(undefined);
     const { viewer } = makeFakeViewer();
