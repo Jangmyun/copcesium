@@ -9,6 +9,14 @@ export const NODE_RETRY_BASE_MS = 250;
 export const MAX_PAGE_LOAD_ATTEMPTS = 3;
 export const PAGE_RETRY_BASE_MS = 1000;
 
+// Between LoD passes' retries of a node whose load failed outright (after
+// RangeFetcher's own attempts). Without a delay the next pass, at most
+// `debounceMs` later, would request it again, for as long as it stays selected.
+export const NODE_LOAD_RETRY_BASE_MS = 1000;
+export const NODE_LOAD_RETRY_MAX_MS = 30_000;
+// Node or page failures further apart than this are separate incidents.
+export const FAILURE_RESET_MS = 60_000;
+
 /** Exponential backoff: `baseMs` after the first failure, doubling after. */
 export function backoffMs(baseMs: number, failures: number): number {
   return baseMs * 2 ** (failures - 1);

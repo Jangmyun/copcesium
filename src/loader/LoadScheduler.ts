@@ -27,6 +27,13 @@ import type { WorkerPool } from '../worker/WorkerPool';
 import type { NodeConversionPayload } from '../worker/messages';
 import { createNodePrimitive } from './loadNode';
 import { GpuInitBudget } from '../renderer/GpuInitBudget';
+import {
+  backoffMs,
+  FAILURE_RESET_MS,
+  isRetryable,
+  NODE_LOAD_RETRY_BASE_MS,
+  NODE_LOAD_RETRY_MAX_MS,
+} from '../copc/retryPolicy';
 
 // Below the default 0 visible nodes decode at, so under `decodeBackpressure`
 // a prefetched node never takes a worker ahead of one on screen.
@@ -37,6 +44,10 @@ const PREFETCH_DECODE_PRIORITY = -1;
 // wobbles from pass to pass, and a half-downloaded node is worth keeping if
 // the camera swings back within a few frames.
 const PREFETCH_CANCEL_GRACE_MS = 300;
+
+function nodeRetryDelayMs(failures: number): number {
+  return Math.min(backoffMs(NODE_LOAD_RETRY_BASE_MS, failures), NODE_LOAD_RETRY_MAX_MS);
+}
 
 /** The option fields the scheduler reads; the live options object is passed in. */
 export type LoadSchedulerOptions = Required<
@@ -90,6 +101,9 @@ export class LoadScheduler {
   /** Pending loads started as prefetch, and when each was first seen outside the prefetch set. */
   private readonly _prefetchLoads = new Set<string>();
   private readonly _absentSince = new Map<string, number>();
+  /** Nodes whose last load failed, until one succeeds: how many times in a
+   *  row, when last, and whether the error can never clear (a settled 4xx). */
+  private readonly _failures = new Map<string, { count: number; at: number; permanent: boolean }>();
 
   private readonly _o: LoadSchedulerOptions;
   /** Shared per-frame upload cap; null when `maxGpuInitsPerFrame` is unset. */
@@ -149,6 +163,14 @@ export class LoadScheduler {
     return this._pendingKeys.has(key);
   }
 
+  /** Whether `key` must not be loaded yet: its last load failed and its
+   *  backoff has not run out, or it failed in a way no retry can fix. */
+  isHeldBack(key: string, now: number = performance.now()): boolean {
+    const failure = this._failures.get(key);
+    if (!failure) return false;
+    return failure.permanent || now - failure.at < nodeRetryDelayMs(failure.count);
+  }
+
   /**
    * Records what the pass just decided and starts prefetch. `deferred` and
    * `prefetchCandidates` replace the previous ones, not append: keys the
@@ -189,7 +211,7 @@ export class LoadScheduler {
     for (const key of this._prefetchCandidates) {
       if (this._pendingKeys.size >= concurrency) break;
       if (this._cache.peek(key)) continue;
-      if (this._pendingKeys.has(key)) continue;
+      if (this._pendingKeys.has(key) || this.isHeldBack(key)) continue;
       this._prefetchLoads.add(key);
       void this.load(key, priority);
     }
@@ -222,7 +244,12 @@ export class LoadScheduler {
     let room = this._pool.concurrency - this._pool.backlog;
     while (room > 0 && this._deferredLoads.length > 0) {
       const key = this._deferredLoads.shift()!;
-      if (!this._wantedKeys.has(key) || this._cache.peek(key) || this._pendingKeys.has(key))
+      if (
+        !this._wantedKeys.has(key) ||
+        this._cache.peek(key) ||
+        this._pendingKeys.has(key) ||
+        this.isHeldBack(key)
+      )
         continue;
       void this.load(key);
       room--;
@@ -257,6 +284,37 @@ export class LoadScheduler {
       }
       this._cancels.get(key)?.();
     }
+  }
+
+  /**
+   * A failed load holds the node back from later passes, with the delay
+   * doubling per failure in a row (`isHeldBack`); a settled 4xx holds it back
+   * for good. When the delay runs out, a frame is requested so a pass picks it
+   * up even under `requestRenderMode`. Logged on the first failure and on
+   * giving up, not on every retry.
+   */
+  private _recordFailure(key: string, err: unknown): void {
+    const now = performance.now();
+    const last = this._failures.get(key);
+    const count = last && now - last.at < FAILURE_RESET_MS ? last.count + 1 : 1;
+    const permanent = !isRetryable(err);
+    this._failures.set(key, { count, at: now, permanent });
+    if (permanent) {
+      console.error(`[CopcDataSource] Giving up on node "${key}":`, err);
+      return;
+    }
+    const delay = nodeRetryDelayMs(count);
+    if (count === 1) {
+      console.error(
+        `[CopcDataSource] Failed to load node "${key}", will retry in ${delay} ms:`,
+        err,
+      );
+    }
+    setTimeout(() => {
+      if (this._isDestroyed()) return;
+      this._onSettled();
+      this._viewer.scene.requestRender();
+    }, delay);
   }
 
   async load(key: string, decodePriority = 0): Promise<void> {
@@ -337,6 +395,7 @@ export class LoadScheduler {
       primitive.show = this._isSelected(key);
       this._viewer.scene.primitives.add(primitive);
       this._cache.set(key, { key, primitive, pointCount: renderData.pointCount });
+      this._failures.delete(key);
       // Required under `requestRenderMode: true` for the new primitive to actually
       // appear; harmless (no-op) under continuous rendering otherwise.
       this._viewer.scene.requestRender();
@@ -345,7 +404,7 @@ export class LoadScheduler {
       // Cancelled because the selection moved on (see cancelStale()) — expected,
       // not a failure worth logging.
       if ((err as Error).name === 'AbortError') return;
-      console.error(`[CopcDataSource] Failed to load node "${key}":`, err);
+      this._recordFailure(key, err);
     } finally {
       this._pendingKeys.delete(key);
       this._cancels.delete(key);
@@ -353,6 +412,11 @@ export class LoadScheduler {
       this._absentSince.delete(key);
       this._onSettled();
       if (!this._isDestroyed()) {
+        // Still selected but not shown: a load cancelled after a pass had
+        // selected the key again (that pass skipped it as pending). Only a
+        // pass can start it again, and under `requestRenderMode` nothing else
+        // may render one.
+        if (this._wantedKeys.has(key) && !this._cache.peek(key)) this._viewer.scene.requestRender();
         // A finished (or abandoned) node is room in the decode queue.
         if (this._o.decodeBackpressure) this._drainDeferredLoads();
         // It may also have been the last thing holding prefetch back.

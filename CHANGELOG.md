@@ -77,6 +77,16 @@ All notable changes to this project are documented here. This project follows
   the pass for the final view waited for Cesium's `moveEnd`, 500 ms later.
   The data source now requests one frame when the window closes, so that pass
   runs about `debounceMs` after the camera stops.
+- **A node whose load failed was requested again on every LoD pass.** After
+  the fetcher's own retries, a node still selected went straight back out on
+  the next pass, up to every `debounceMs` for as long as it stayed on screen,
+  with an error logged each time; a 404 or 403 never stopped. Under
+  `requestRenderMode` the opposite happened: nothing rendered the next pass,
+  so the node stayed missing until the camera moved. A failed node now waits
+  1 s before the next attempt, doubling up to 30 s, with a frame requested
+  when the wait ends; a settled 4xx gives up on the node for the session. The
+  error is logged once per run of failures. A load cancelled just after a pass
+  selected its node again also requests a frame, so the node is reloaded.
 
 ## [1.4.3] - 2026-11-16
 

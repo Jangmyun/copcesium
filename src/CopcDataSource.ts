@@ -580,7 +580,7 @@ export class CopcDataSource {
           }
           continue;
         }
-        if (this._scheduler.isPending(key)) continue;
+        if (this._scheduler.isPending(key) || this._scheduler.isHeldBack(key)) continue;
         toLoad.push(key);
       }
       // Ordered before the backpressure check, so deferred loads resume in
