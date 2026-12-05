@@ -93,6 +93,19 @@ All notable changes to this project are documented here. This project follows
   selects it.
 - `stats.waste.cancelledBeforeSend` no longer counts a zero-length range as
   cancelled.
+- **`CopcDataSource.load()` never resolved if the initial flight was
+  interrupted.** With `autoFrame` on (the default), `load()` waits for the
+  camera flight to the dataset. A drag, a scroll or another camera call
+  during that flight cancels it, and Cesium then calls the flight's `cancel`
+  callback rather than `complete`, which `zoomTo()` did not listen for. The
+  promise never settled, the data source never started listening, and
+  nothing loaded. `zoomTo()` now resolves on either.
+- **Prefetch fetched the same nodes over and over when on-screen nodes filled
+  the cache.** With the nodes on screen alone at `maxCacheNodes` or
+  `maxCacheBytes` (for example `maxCacheNodes` below `maxVisibleNodes`), a
+  prefetched node was the only one eviction could take, so it left the cache
+  as it arrived and the next pass requested it again. Prefetch now waits
+  while there is no room it could keep.
 
 ## [1.4.3] - 2026-11-16
 

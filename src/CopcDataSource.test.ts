@@ -453,6 +453,19 @@ describe('CopcDataSource.load', () => {
     expect(viewer.scene.camera.flyToBoundingSphere).toHaveBeenCalledTimes(1);
   });
 
+  it('finishes loading and starts listening when the framing flight is cancelled', async () => {
+    mockCopc(undefined);
+    const { viewer } = makeFakeViewer();
+    // The user grabs the camera mid-flight: Cesium calls `cancel`, never `complete`.
+    (viewer.scene.camera.flyToBoundingSphere as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+      (_sphere: unknown, opts: { cancel?: () => void }) => opts.cancel?.(),
+    );
+
+    await CopcDataSource.load('https://example.com/sample.copc.laz', viewer);
+
+    expect(viewer.scene.preRender.addEventListener).toHaveBeenCalledTimes(1);
+  });
+
   it('skips camera framing when autoFrame is false', async () => {
     mockCopc(undefined);
     const { viewer } = makeFakeViewer();

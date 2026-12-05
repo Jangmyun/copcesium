@@ -19,6 +19,26 @@ function makeNode(key: string, pointCount = 1): LoadedNode {
 }
 
 describe('NodeCache', () => {
+  it('reports pinnedFull once pinned nodes alone fill the node budget', () => {
+    const cache = new NodeCache(2, vi.fn());
+    cache.set('a', makeNode('a'));
+    cache.set('b', makeNode('b'));
+    cache.pin(new Set(['a']));
+    expect(cache.pinnedFull).toBe(false);
+    cache.pin(new Set(['a', 'b']));
+    expect(cache.pinnedFull).toBe(true);
+  });
+
+  it('reports pinnedFull once pinned nodes alone fill the byte budget', () => {
+    const cache = new NodeCache(10, vi.fn(), 21 * 100);
+    cache.set('a', makeNode('a', 60));
+    cache.set('b', makeNode('b', 40));
+    cache.pin(new Set(['a']));
+    expect(cache.pinnedFull).toBe(false);
+    cache.pin(new Set(['a', 'b']));
+    expect(cache.pinnedFull).toBe(true);
+  });
+
   it('returns undefined for a key that was never set', () => {
     const cache = new NodeCache(10, vi.fn());
     expect(cache.get('missing')).toBeUndefined();
