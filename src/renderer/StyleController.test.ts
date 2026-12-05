@@ -47,4 +47,19 @@ describe('StyleController', () => {
     pinned.growAutoIntensityRange(500);
     expect(pinned.intensityRange).toEqual([0, 10]);
   });
+
+  // Unpinning used to reset the top to 1, saturating every loaded node until
+  // a brighter one arrived.
+  it('unpinning restores the range the loaded nodes reach', () => {
+    const ctl = new StyleController(OPTIONS, () => {});
+    ctl.growAutoIntensityRange(40000);
+    ctl.intensityRange = [0, 255];
+    ctl.growAutoIntensityRange(52000); // seen while pinned
+    expect(ctl.intensityRange).toEqual([0, 255]);
+
+    ctl.intensityRange = undefined;
+    expect(ctl.intensityRange).toEqual([0, 52000]);
+    ctl.growAutoIntensityRange(60000);
+    expect(ctl.intensityRange).toEqual([0, 60000]);
+  });
 });

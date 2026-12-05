@@ -137,6 +137,11 @@ All notable changes to this project are documented here. This project follows
   `RangeError` for NaN or Infinity (and the last two for values ≤ 0)
   instead of blanking the cloud with no error.
 - `PointSizeMode` is exported from the package entry point.
+- **Setting `intensityRange = undefined` after loading saturated the
+  intensity colouring.** Returning to the automatic range restarted it at
+  `[0, 1]` and only widened it for nodes decoded afterwards, so nodes already
+  on screen stayed white until a brighter one arrived. The automatic range now
+  restarts from the brightest intensity loaded so far.
 
 ## [1.4.3] - 2026-11-16
 

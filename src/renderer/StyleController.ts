@@ -71,6 +71,9 @@ export class StyleController {
   readonly style: PointStyle;
   /** True while `intensityRange` is unpinned and grows with each node loaded. */
   private _autoIntensityRange: boolean;
+  /** Largest intensity of any node decoded so far, pinned or not, so unpinning
+   *  can restore the range auto mode would have reached. */
+  private _maxIntensitySeen = 1;
   private _pointSizeMode: PointSizeMode;
   private _colorMode: ColorMode;
   private _classificationFilter: number[] | undefined;
@@ -103,6 +106,7 @@ export class StyleController {
 
   /** Widens the auto intensity range as nodes arrive; a no-op once pinned. */
   growAutoIntensityRange(maxIntensity: number): void {
+    if (maxIntensity > this._maxIntensitySeen) this._maxIntensitySeen = maxIntensity;
     if (!this._autoIntensityRange) return;
     if (maxIntensity <= this.style.intensityRange.y) return;
     this.style.intensityRange.y = maxIntensity;
@@ -186,7 +190,9 @@ export class StyleController {
   set intensityRange(value: [number, number] | undefined) {
     this._autoIntensityRange = value === undefined;
     this.style.intensityRange.x = value?.[0] ?? 0;
-    this.style.intensityRange.y = value?.[1] ?? 1;
+    // Back to auto: start from what the nodes already loaded reach, not from 1,
+    // or they stay saturated until a brighter node happens to arrive.
+    this.style.intensityRange.y = value?.[1] ?? this._maxIntensitySeen;
     this._requestRender();
   }
 
