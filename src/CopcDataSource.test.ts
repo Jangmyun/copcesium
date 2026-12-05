@@ -1123,6 +1123,86 @@ describe('CopcDataSource update loop', () => {
     await vi.waitFor(() => expect(addPrimitive).toHaveBeenCalledTimes(1));
   });
 
+  // Under requestRenderMode a camera jump renders one frame and then nothing
+  // until Cesium's moveEnd, 500 ms later. If that frame lands inside the
+  // debounce window, the pass for the new view waited the whole 500 ms.
+  describe('requestRenderMode trailing frame', () => {
+    async function setup(requestRenderMode: boolean) {
+      mockCopc(undefined);
+      workerPoolRun.mockResolvedValue(renderData);
+      selectNodesMock.mockReturnValue(['0-0-0-0']);
+      const clock = useFakeClock();
+      clock.advance(1000);
+      const fake = makeFakeViewer();
+      (fake.viewer.scene as { requestRenderMode: boolean }).requestRenderMode = requestRenderMode;
+      const ds = await CopcDataSource.load('https://example.com/sample.copc.laz', fake.viewer, { debounceMs: 100 });
+      fake.triggerUpdate(); // first pass, at t = 1000
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      onTestFinished(() => vi.useRealTimers());
+      fake.requestRender.mockClear();
+      return { ...fake, clock, ds };
+    }
+    const jump = (viewer: Viewer) => {
+      (viewer.scene.camera as { positionWC: Cesium.Cartesian3 }).positionWC = new Cesium.Cartesian3(5, 0, 0);
+    };
+
+    it('asks for a frame once the window passes when the view changed inside it', async () => {
+      const { viewer, triggerUpdate, requestRender, clock } = await setup(true);
+      clock.advance(30);
+      jump(viewer);
+      triggerUpdate(); // debounced
+      expect(requestRender).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(69);
+      expect(requestRender).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(requestRender).toHaveBeenCalledTimes(1);
+    });
+
+    it('arms one timer per window, however many frames it debounces', async () => {
+      const { viewer, triggerUpdate, requestRender, clock } = await setup(true);
+      clock.advance(30);
+      jump(viewer);
+      triggerUpdate();
+      clock.advance(10);
+      triggerUpdate();
+      vi.advanceTimersByTime(100);
+      expect(requestRender).toHaveBeenCalledTimes(1);
+    });
+
+    it('does nothing when the debounced frame saw no change', async () => {
+      const { triggerUpdate, requestRender, clock } = await setup(true);
+      // Let the first pass's load settle, then run a pass so nothing is dirty.
+      await vi.waitFor(() => expect(workerPoolRun).toHaveBeenCalled());
+      await Promise.resolve();
+      clock.advance(200);
+      triggerUpdate();
+      clock.advance(30);
+      requestRender.mockClear();
+      triggerUpdate(); // debounced, same view
+      vi.advanceTimersByTime(100);
+      expect(requestRender).not.toHaveBeenCalled();
+    });
+
+    it('does nothing without requestRenderMode, where frames keep coming', async () => {
+      const { viewer, triggerUpdate, requestRender, clock } = await setup(false);
+      clock.advance(30);
+      jump(viewer);
+      triggerUpdate();
+      vi.advanceTimersByTime(100);
+      expect(requestRender).not.toHaveBeenCalled();
+    });
+
+    it('is cancelled by destroy()', async () => {
+      const { viewer, triggerUpdate, requestRender, clock, ds } = await setup(true);
+      clock.advance(30);
+      jump(viewer);
+      triggerUpdate();
+      ds.destroy();
+      vi.advanceTimersByTime(100);
+      expect(requestRender).not.toHaveBeenCalled();
+    });
+  });
+
   // Nodes straddling the budget cut used to trade places on every pass while
   // the camera moved (#192). The bonus that holds them steady must be
   // released once the camera settles, or the view settles on whatever drifted

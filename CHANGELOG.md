@@ -70,6 +70,13 @@ All notable changes to this project are documented here. This project follows
   frustum use the same spheres. None of them moved with `heightOffset`, so
   points shifted far enough could be on screen while their sphere was not.
   The spheres now move with it. (#229)
+- **LoD lagging half a second behind the camera under `requestRenderMode`.**
+  The LoD pass runs at most once per `debounceMs`, on a rendered frame. When
+  the camera stopped inside that window (the end of a flight, a drag, or a
+  `setView` shortly after another frame), no further frame was rendered, and
+  the pass for the final view waited for Cesium's `moveEnd`, 500 ms later.
+  The data source now requests one frame when the window closes, so that pass
+  runs about `debounceMs` after the camera stops.
 
 ## [1.4.3] - 2026-11-16
 
