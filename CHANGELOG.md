@@ -87,6 +87,12 @@ All notable changes to this project are documented here. This project follows
   when the wait ends; a settled 4xx gives up on the node for the session. The
   error is logged once per run of failures. A load cancelled just after a pass
   selected its node again also requests a frame, so the node is reloaded.
+- **Under `decodeBackpressure`, a prefetched node that came on screen while
+  loading decoded last.** Its decode kept the prefetch priority, behind every
+  other visible node. It now moves up to visible priority as soon as a pass
+  selects it.
+- `stats.waste.cancelledBeforeSend` no longer counts a zero-length range as
+  cancelled.
 
 ## [1.4.3] - 2026-11-16
 

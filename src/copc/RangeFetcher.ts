@@ -283,14 +283,18 @@ export class RangeFetcher {
     const batch = this.pending;
     this.pending = [];
     const live: RangeRequest[] = [];
+    let cancelled = 0;
     for (const req of batch) {
-      if (req.cancelled) req.reject(abortError('RangeFetcher: request cancelled before it reached a fetch'));
+      if (req.cancelled) {
+        cancelled++;
+        req.reject(abortError('RangeFetcher: request cancelled before it reached a fetch'));
+      }
       // An empty range needs no bytes, and alone it would go out as the
-      // invalid header `bytes=b-(b-1)` and fail with a 416.
+      // invalid header `bytes=b-(b-1)` and fail with a 416. Not a cancellation.
       else if (req.end <= req.begin) req.resolve(new Uint8Array(0));
       else live.push(req);
     }
-    if (live.length < batch.length) this.counter?.recordCancelledBeforeSend(batch.length - live.length);
+    if (cancelled > 0) this.counter?.recordCancelledBeforeSend(cancelled);
     for (const group of this._group(live)) {
       const state: GroupState = { liveCount: group.length, controller: null };
       for (const req of group) req.group = state;

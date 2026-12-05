@@ -159,6 +159,66 @@ describe('LoadScheduler compressed-bytes cache', () => {
   });
 });
 
+// Under decodeBackpressure a prefetch load decodes at priority -1. A pass
+// that then selects the node skips it as pending, so it used to keep that
+// priority and decode after every other node on screen.
+describe('LoadScheduler prefetch load turned visible', () => {
+  function makePrefetching() {
+    let resolveFetch!: (bytes: Uint8Array) => void;
+    const fetch = vi.fn(() =>
+      Object.assign(new Promise<Uint8Array>((r) => (resolveFetch = r)), { cancel: vi.fn() }),
+    );
+    const setPriority = vi.fn();
+    const run = vi.fn(() => Object.assign(new Promise(() => {}), { cancel: vi.fn(), setPriority }));
+    const scheduler = new LoadScheduler({
+      options: {
+        decodeBackpressure: true,
+        prefetchIdleOnly: false,
+        proj: 'EPSG:4326',
+        projDef: null,
+        geoidOffset: 0,
+        zFactor: 1,
+      },
+      copc: { header: { min: [0, 0, 0], max: [1, 1, 1] }, eb: [] },
+      nodes: { k: { pointCount: 1, pointDataOffset: 0, pointDataLength: 1 } },
+      rangeFetcher: { fetch },
+      workerPool: { concurrency: 5, backlog: 0, run },
+      nodeCache: { peek: () => undefined },
+      stages: { record: () => {} },
+      isDestroyed: () => false,
+      isSelected: () => true,
+    } as unknown as LoadSchedulerDeps);
+    scheduler.commit(new Set(), [], new Set(['k'])); // prefetch load of "k"
+    return { scheduler, run, setPriority, resolveFetch: (b: Uint8Array) => resolveFetch(b) };
+  }
+
+  it('decodes at visible priority when selected while still fetching', async () => {
+    const { scheduler, run, resolveFetch } = makePrefetching();
+    scheduler.commit(new Set(['k']), [], new Set());
+    resolveFetch(new Uint8Array(1));
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    expect((run.mock.calls[0] as unknown[]).length).toBe(2); // no priority argument: 0
+  });
+
+  it('raises a waiting decode when selected while decoding', async () => {
+    const { scheduler, run, setPriority, resolveFetch } = makePrefetching();
+    resolveFetch(new Uint8Array(1));
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    expect((run.mock.calls[0] as unknown[])[3]).toBe(-1);
+
+    scheduler.commit(new Set(['k']), [], new Set());
+    expect(setPriority).toHaveBeenCalledWith(0);
+  });
+
+  it('leaves a prefetch load alone while it stays prefetch', async () => {
+    const { scheduler, setPriority, resolveFetch } = makePrefetching();
+    resolveFetch(new Uint8Array(1));
+    await Promise.resolve();
+    scheduler.commit(new Set(), [], new Set(['k']));
+    expect(setPriority).not.toHaveBeenCalled();
+  });
+});
+
 // A node whose load failed used to be requested again by the very next pass,
 // for as long as it stayed selected; under requestRenderMode nothing rendered
 // that pass at all, so a failed or cancelled node could stay missing.

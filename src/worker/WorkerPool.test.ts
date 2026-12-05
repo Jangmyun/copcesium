@@ -329,6 +329,32 @@ describe('WorkerPool', () => {
         'prefetch-2',
       ]);
     });
+
+    it('re-files a waiting task when its priority is raised', () => {
+      const { factory, fakeWorkers } = makeFactory();
+      const pool = new WorkerPool(factory, 1);
+      void pool.run('busy');
+      void pool.run('prefetch-1', [], undefined, -1);
+      const turnedVisible = pool.run('prefetch-2', [], undefined, -1);
+      turnedVisible.setPriority(0);
+
+      for (let i = 0; i < 2; i++) fakeWorkers[0].reply({ result: null });
+
+      expect(fakeWorkers[0].received.map((r) => r.payload)).toEqual(['busy', 'prefetch-2', 'prefetch-1']);
+    });
+
+    it('runs a lowered task after the ones that still outrank it', () => {
+      const { factory, fakeWorkers } = makeFactory();
+      const pool = new WorkerPool(factory, 1);
+      void pool.run('busy');
+      const later = pool.run('later');
+      void pool.run('other');
+      later.setPriority(-1);
+
+      for (let i = 0; i < 2; i++) fakeWorkers[0].reply({ result: null });
+
+      expect(fakeWorkers[0].received.map((r) => r.payload)).toEqual(['busy', 'other', 'later']);
+    });
   });
 
   describe('timing', () => {
