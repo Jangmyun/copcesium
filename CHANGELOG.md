@@ -51,6 +51,15 @@ All notable changes to this project are documented here. This project follows
 
 ### Changed
 
+- `prefetchIdleOnly` is now on by default: prefetch waits until every load
+  for the current view has finished. In controlled-network replays the
+  whole walk at 20 Mbps took 5-25% less time to show its visible nodes on
+  Autzen (two replays) and 18% less on SoFi, and gaps on the SoFi pan route
+  were 14-22% shorter at 20, 50 and 100 Mbps. The one case it lost was the
+  Millsite pan route at 50 Mbps: visible nodes 7.5% (50 ms, one measurement
+  step) later, within run-to-run spread; no other case was more than 1%
+  slower. Up to 5% more bytes are fetched. Pass `prefetchIdleOnly: false`
+  for the previous behaviour.
 - `adaptiveMergeGap` is now on by default. In controlled-network replays
   it matched the best fixed gap on every dataset and link, was up to 17%
   faster than contiguous-only merging (Millsite, 100 ms), and did not slow

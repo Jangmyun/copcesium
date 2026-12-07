@@ -172,9 +172,9 @@ export interface CopcDataSourceOptions {
   maxPrefetchNodes?: number;
   /**
    * Holds prefetch back until every load for the current view has finished,
-   * instead of only until they have all been dispatched. Worth turning on
-   * for slow links, where prefetch bytes delay the visible ones. Default
-   * `false`.
+   * instead of only until they have all been dispatched, so prefetch bytes
+   * don't delay the visible ones on a slow link. `false` starts prefetch as
+   * soon as the view's loads are all dispatched. Default `true`.
    */
   prefetchIdleOnly?: boolean;
   /**
