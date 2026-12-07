@@ -7,7 +7,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CompressedBytesCache } from './CompressedBytesCache';
 
 const bytes = (length: number, fill = 1) => new Uint8Array(length).fill(fill);
@@ -31,6 +31,20 @@ describe('CompressedBytesCache', () => {
     structuredClone(first.buffer, { transfer: [first.buffer] });
 
     expect(cache.get('a')!.byteLength).toBe(10);
+  });
+
+  it('with a budget of 0 stores nothing, without copying the chunk', () => {
+    const cache = new CompressedBytesCache(0, 6);
+    const chunk = bytes(10);
+    const slice = vi.spyOn(chunk, 'slice');
+    const subarray = vi.spyOn(chunk, 'subarray');
+
+    cache.set('a', chunk);
+
+    expect(slice).not.toHaveBeenCalled();
+    expect(subarray).not.toHaveBeenCalled();
+    expect(cache.size).toBe(0);
+    expect(cache.get('a')).toBeUndefined();
   });
 
   it('evicts the least recently used entries once over budget', () => {

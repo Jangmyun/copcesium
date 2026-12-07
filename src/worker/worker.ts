@@ -86,7 +86,20 @@ function getLazPerf(): ReturnType<typeof LazPerf.create> {
   // also sidesteps the muted-error behavior a `data:`-URI fetch had (#B10):
   // WebAssembly.instantiate() on an in-memory buffer throws a real error, not
   // one flattened by an opaque-origin fetch.
-  lazPerfPromise ??= LazPerf.create({ wasmBinary: base64ToBytes(lazPerfWasmBase64) });
+  //
+  // A failed init is not cached: the next task tries again, instead of every
+  // later decode in this worker failing with it. It is reported under its own
+  // name so the main thread retries the node rather than giving up on it.
+  lazPerfPromise ??= LazPerf.create({ wasmBinary: base64ToBytes(lazPerfWasmBase64) }).catch(
+    (err: unknown) => {
+      lazPerfPromise = null;
+      const initError = new Error(
+        `laz-perf failed to initialise: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      initError.name = 'WorkerInitError';
+      throw initError;
+    },
+  );
   return lazPerfPromise;
 }
 

@@ -41,10 +41,16 @@ import { orderForLoading } from './lod/loadOrder';
 import { getFovy, sseScale } from './lod/screenSpaceError';
 import { selectNodes } from './lod/selectNodes';
 import { LoadScheduler } from './loader/LoadScheduler';
-import { sphereClippedAway } from './renderer/clipping';
+import { createClipState, sphereClippedAway } from './renderer/clipping';
 import { EyeDomeLighting } from './renderer/EyeDomeLighting';
 import { PointPicker } from './renderer/pickPoint';
-import { StyleController } from './renderer/StyleController';
+import {
+  StyleController,
+  validateAttenuationFactor,
+  validateOpacity,
+  validateSizeBounds,
+} from './renderer/StyleController';
+import { buildClassMask } from './renderer/shaders';
 import { WorkerPool } from './worker/WorkerPool';
 import { CompressedBytesCache } from './cache/CompressedBytesCache';
 import { BYTES_PER_POINT_QUANTIZED, NodeCache } from './cache/NodeCache';
@@ -91,6 +97,39 @@ function validateEdlRadius(value: number): number {
     throw new RangeError(`eyeDomeLightingRadius must be a positive finite number, got ${value}`);
   }
   return value;
+}
+
+function validateConcurrency(value: number | 'auto'): void {
+  if (value !== 'auto' && !(Number.isInteger(value) && value > 0)) {
+    throw new RangeError(`concurrency must be a positive integer or 'auto', got ${value}`);
+  }
+}
+
+/**
+ * Every option check the constructor and the live setters make, run by
+ * `load()` before it fetches anything or spawns a worker, so a bad option
+ * fails fast and leaves nothing behind. `concurrency` is skipped for an
+ * external pool, which ignores it.
+ */
+function validateOptions(options: ResolvedOptions, externalPool: boolean): void {
+  // NaN would otherwise flow into every point's height and blank the cloud
+  // with no error.
+  if (!Number.isFinite(options.geoidOffset)) {
+    throw new Error(
+      `[CopcDataSource] geoidOffset must be a finite number of meters, got ${options.geoidOffset}.`,
+    );
+  }
+  if (!externalPool) validateConcurrency(options.concurrency);
+  validateFinite('pixelSize', options.pixelSize, true);
+  validateFinite('sseThreshold', options.sseThreshold, true);
+  validateAttenuationFactor(options.attenuationFactor);
+  validateSizeBounds(options.minPixelSize, options.maxPixelSize);
+  validateOpacity(options.opacity);
+  validateEdlStrength(options.eyeDomeLightingStrength);
+  validateEdlRadius(options.eyeDomeLightingRadius);
+  validateCompressedCacheBytes(options.maxCompressedCacheBytes);
+  buildClassMask(options.classificationFilter);
+  createClipState(options.clipPlanes, options.clipBoxes, options.clipMode);
 }
 
 /**
@@ -199,8 +238,6 @@ export class CopcDataSource {
   private readonly _scheduler: LoadScheduler;
   private readonly _spheres: SphereCache;
   private _selectedKeys = new Set<string>();
-  private _isUpdating = false;
-  private _pendingUpdate = false;
   private _lastUpdateTime = 0;
   /** Timer for the frame `_armTrailingFrame` asks for; undefined when none is armed. */
   private _trailingFrame: ReturnType<typeof setTimeout> | undefined;
@@ -277,7 +314,7 @@ export class CopcDataSource {
       () => this._destroyed,
       () => {
         this._lodDirty = true;
-        void this._updateLoD();
+        this._updateLoD();
       },
       () => {
         this._lodDirty = true;
@@ -335,13 +372,7 @@ export class CopcDataSource {
     // means "not set", not "replace the default with undefined".
     const given = Object.fromEntries(Object.entries(options).filter(([, v]) => v !== undefined));
     const resolved: ResolvedOptions = { ...DEFAULT_OPTIONS, ...given };
-    // NaN would otherwise flow into every point's height and blank the cloud
-    // with no error.
-    if (!Number.isFinite(resolved.geoidOffset)) {
-      throw new Error(
-        `[CopcDataSource] geoidOffset must be a finite number of meters, got ${resolved.geoidOffset}.`,
-      );
-    }
+    validateOptions(resolved, workerPool !== undefined);
 
     const hierarchy = await loadCopcHierarchy(url);
 
@@ -351,23 +382,28 @@ export class CopcDataSource {
       workerPool ??
       new WorkerPool(() => new CopcWorker(), resolveWorkerCount(resolved.concurrency));
 
-    const dataSource = new CopcDataSource(
-      url,
-      viewer,
-      hierarchy,
-      resolved,
-      project,
-      pool,
-      !workerPool,
-    );
-
-    // Deferred until after the initial camera framing (if any) so the fly-to
-    // doesn't spend a debounce cycle computing LoD for wherever the camera
-    // started, only to immediately redo it once framing completes.
-    if (resolved.autoFrame) {
-      await dataSource.zoomTo();
+    let dataSource: CopcDataSource;
+    try {
+      dataSource = new CopcDataSource(url, viewer, hierarchy, resolved, project, pool, !workerPool);
+    } catch (err) {
+      // Never handed to anyone, so nothing else would terminate its workers.
+      // A pool the caller passed in stays theirs.
+      if (!workerPool) pool.destroy();
+      throw err;
     }
-    dataSource._startListening();
+
+    try {
+      // Deferred until after the initial camera framing (if any) so the fly-to
+      // doesn't spend a debounce cycle computing LoD for wherever the camera
+      // started, only to immediately redo it once framing completes.
+      if (resolved.autoFrame) {
+        await dataSource.zoomTo();
+      }
+      dataSource._startListening();
+    } catch (err) {
+      dataSource.destroy();
+      throw err;
+    }
 
     return dataSource;
   }
@@ -438,7 +474,7 @@ export class CopcDataSource {
     const skip = this._options.skipIdleLoD && !this._lodNeeded();
     this._lastUpdateTime = now;
     if (skip) return;
-    void this._updateLoD();
+    this._updateLoD();
   }
 
   /** Under `requestRenderMode`, a frame inside the debounce window may be the
@@ -516,7 +552,7 @@ export class CopcDataSource {
     this._cameraMoving = false;
     this._motion.reset();
     this._lastUpdateTime = performance.now();
-    void this._updateLoD();
+    this._updateLoD();
   }
 
   /** Cheap: re-tests the current selection's cached nodes against the live
@@ -547,118 +583,109 @@ export class CopcDataSource {
    *  actually ready to show — otherwise it stays visible and pinned, so a
    *  LoD transition never leaves a visible gap where neither the old nor the
    *  new detail level is on screen. Nodes are only ever removed from the
-   *  scene by NodeCache's own LRU eviction, never by this reconciliation. */
-  private async _updateLoD(): Promise<void> {
+   *  scene by NodeCache's own LRU eviction, never by this reconciliation.
+   *
+   *  Synchronous, and nothing it calls can re-enter it: page and node loads
+   *  report back only after an `await`, so a pass always finishes before the
+   *  next one starts. */
+  private _updateLoD(): void {
     if (this._destroyed) return;
-    if (this._isUpdating) {
-      this._pendingUpdate = true;
-      return;
-    }
-    this._isUpdating = true;
     // Cleared before selecting so a load settling mid-pass re-arms it.
     this._lodDirty = false;
     const previousSignature = this._lastViewSignature;
     this._lastViewSignature = this._currentViewSignature();
     this._viewSignatureScratch = previousSignature;
-    try {
-      const neededPages = new Set<string>();
-      const newPrefetchKeys = new Set<string>();
-      const newSelectedKeys = new Set(
-        selectNodes({
-          nodes: this._pager.nodes,
-          pages: this._pager.pages,
-          onPageNeeded: (key) => neededPages.add(key),
-          getSphere: this._getSphere,
-          camera: this._viewer.scene.camera,
-          viewportHeight: this._viewer.scene.canvas.clientHeight,
-          sseThreshold: this._options.sseThreshold,
-          maxVisibleNodes: this._options.maxVisibleNodes,
-          maxPoints: this._options.maxPoints,
-          prefetchFrustumFactor: this._options.prefetchFrustumFactor,
-          maxPrefetchNodes: this._options.maxPrefetchNodes,
-          onPrefetchCandidate: (key) => newPrefetchKeys.add(key),
-          predictedPose: this._predictedPose(),
-          incumbents: this._selectedKeys,
-          incumbentBonus: this._cameraMoving ? INCUMBENT_BONUS : 1,
-          viewAxisBias: this._options.viewAxisBias,
-          isClippedAway: this._isClippedAway,
-        }),
-      );
+    const neededPages = new Set<string>();
+    const newPrefetchKeys = new Set<string>();
+    const newSelectedKeys = new Set(
+      selectNodes({
+        nodes: this._pager.nodes,
+        pages: this._pager.pages,
+        onPageNeeded: (key) => neededPages.add(key),
+        getSphere: this._getSphere,
+        camera: this._viewer.scene.camera,
+        viewportHeight: this._viewer.scene.canvas.clientHeight,
+        sseThreshold: this._options.sseThreshold,
+        maxVisibleNodes: this._options.maxVisibleNodes,
+        maxPoints: this._options.maxPoints,
+        prefetchFrustumFactor: this._options.prefetchFrustumFactor,
+        maxPrefetchNodes: this._options.maxPrefetchNodes,
+        onPrefetchCandidate: (key) => newPrefetchKeys.add(key),
+        predictedPose: this._predictedPose(),
+        incumbents: this._selectedKeys,
+        incumbentBonus: this._cameraMoving ? INCUMBENT_BONUS : 1,
+        viewAxisBias: this._options.viewAxisBias,
+        isClippedAway: this._isClippedAway,
+      }),
+    );
 
-      this._dispatchPageLoads(neededPages);
-      this._scheduler.cancelStale(newSelectedKeys, newPrefetchKeys);
+    this._dispatchPageLoads(neededPages);
+    this._scheduler.cancelStale(newSelectedKeys, newPrefetchKeys);
 
-      let sceneChanged = false;
+    let sceneChanged = false;
 
-      // Show/load the new selection first, so a just-arrived replacement
-      // already counts as "ready" when the hide pass below checks for it.
-      const toLoad: string[] = [];
-      const deferred: string[] = [];
-      for (const key of newSelectedKeys) {
-        const node = this._nodeCache.peek(key);
-        if (node) {
-          const primitive = node.primitive;
-          if (!primitive.show) {
-            primitive.show = true;
-            sceneChanged = true;
-          }
-          continue;
-        }
-        if (this._scheduler.isPending(key) || this._scheduler.isHeldBack(key)) continue;
-        toLoad.push(key);
-      }
-      // Ordered before the backpressure check, so deferred loads resume in
-      // the same shallowest-first, centre-first order.
-      for (const key of orderForLoading(toLoad, this._getSphere, this._viewer.scene.camera)) {
-        if (this._options.decodeBackpressure && this._scheduler.decodeBound()) {
-          deferred.push(key);
-          continue;
-        }
-        void this._scheduler.load(key);
-      }
-
-      this._scheduler.commit(newSelectedKeys, deferred, newPrefetchKeys);
-
-      const stillShown = new Set(newSelectedKeys);
-      // Bucketed once per pass (not once per deselected key) so
-      // _isReplacementReady() doesn't re-parse every candidate key on every
-      // call -- see findRelevantKeys().
-      const selectionBuckets = bucketKeysByDepth(newSelectedKeys);
-      for (const key of this._selectedKeys) {
-        if (newSelectedKeys.has(key)) continue;
-        const node = this._nodeCache.peek(key);
-        if (!node) continue;
+    // Show/load the new selection first, so a just-arrived replacement
+    // already counts as "ready" when the hide pass below checks for it.
+    const toLoad: string[] = [];
+    const deferred: string[] = [];
+    for (const key of newSelectedKeys) {
+      const node = this._nodeCache.peek(key);
+      if (node) {
         const primitive = node.primitive;
-        if (!primitive.show) continue;
-
-        if (this._isReplacementReady(key, selectionBuckets)) {
-          primitive.show = false;
+        if (!primitive.show) {
+          primitive.show = true;
           sceneChanged = true;
-        } else {
-          stillShown.add(key); // keep it visible; re-checked again next pass
         }
+        continue;
       }
+      if (this._scheduler.isPending(key) || this._scheduler.isHeldBack(key)) continue;
+      toLoad.push(key);
+    }
+    // Ordered before the backpressure check, so deferred loads resume in
+    // the same shallowest-first, centre-first order.
+    for (const key of orderForLoading(toLoad, this._getSphere, this._viewer.scene.camera)) {
+      if (this._options.decodeBackpressure && this._scheduler.decodeBound()) {
+        deferred.push(key);
+        continue;
+      }
+      void this._scheduler.load(key);
+    }
 
-      // Prefetched-but-not-shown nodes only get their recency bumped, not a
-      // pin: pinned keys are skipped by eviction, so pinning up to
-      // maxVisibleNodes + maxPrefetchNodes keys could leave nothing evictable
-      // and let the cache outgrow maxCacheNodes/maxCacheBytes. Bumped before
-      // pin() so the shown set still ends up most recent (#212).
-      for (const key of newPrefetchKeys) this._nodeCache.get(key);
-      this._nodeCache.pin(stillShown);
-      // Nodes that just left the screen are evictable now; without this they
-      // stay over budget until the next node is inserted.
-      if (this._options.strictCacheBudget) this._nodeCache.trim();
-      this._selectedKeys = stillShown;
-      this._lodUnsettled = neededPages.size > 0 || stillShown.size > newSelectedKeys.size;
-      if (sceneChanged) this._viewer.scene.requestRender();
-    } finally {
-      this._isUpdating = false;
-      if (this._pendingUpdate) {
-        this._pendingUpdate = false;
-        void this._updateLoD();
+    this._scheduler.commit(newSelectedKeys, deferred, newPrefetchKeys);
+
+    const stillShown = new Set(newSelectedKeys);
+    // Bucketed once per pass (not once per deselected key) so
+    // _isReplacementReady() doesn't re-parse every candidate key on every
+    // call -- see findRelevantKeys().
+    const selectionBuckets = bucketKeysByDepth(newSelectedKeys);
+    for (const key of this._selectedKeys) {
+      if (newSelectedKeys.has(key)) continue;
+      const node = this._nodeCache.peek(key);
+      if (!node) continue;
+      const primitive = node.primitive;
+      if (!primitive.show) continue;
+
+      if (this._isReplacementReady(key, selectionBuckets)) {
+        primitive.show = false;
+        sceneChanged = true;
+      } else {
+        stillShown.add(key); // keep it visible; re-checked again next pass
       }
     }
+
+    // Prefetched-but-not-shown nodes only get their recency bumped, not a
+    // pin: pinned keys are skipped by eviction, so pinning up to
+    // maxVisibleNodes + maxPrefetchNodes keys could leave nothing evictable
+    // and let the cache outgrow maxCacheNodes/maxCacheBytes. Bumped before
+    // pin() so the shown set still ends up most recent (#212).
+    for (const key of newPrefetchKeys) this._nodeCache.get(key);
+    this._nodeCache.pin(stillShown);
+    // Nodes that just left the screen are evictable now; without this they
+    // stay over budget until the next node is inserted.
+    if (this._options.strictCacheBudget) this._nodeCache.trim();
+    this._selectedKeys = stillShown;
+    this._lodUnsettled = neededPages.size > 0 || stillShown.size > newSelectedKeys.size;
+    if (sceneChanged) this._viewer.scene.requestRender();
   }
 
   /** Kicks off a hierarchy page load for every page the current selection
@@ -691,8 +718,19 @@ export class CopcDataSource {
   }
 
   private _destroyLoadedNode(node: LoadedNode): void {
+    // After `viewer.destroy()` (a common unmount order) every scene method
+    // throws a DeveloperError, and the scene has already destroyed the
+    // primitives it held.
+    if (this._viewerDestroyed()) {
+      if (!node.primitive.isDestroyed()) node.primitive.destroy();
+      return;
+    }
     this._viewer.scene.primitives.remove(node.primitive);
     this._viewer.scene.requestRender();
+  }
+
+  private _viewerDestroyed(): boolean {
+    return this._viewer.isDestroyed?.() === true || this._viewer.scene.isDestroyed?.() === true;
   }
 
   /** Point size in pixels, shared live by every loaded primitive (no reload needed). */
@@ -876,8 +914,10 @@ export class CopcDataSource {
   }
   set sseThreshold(value: number) {
     this._options.sseThreshold = validateFinite('sseThreshold', value, true);
+    // Picked up by the next throttled pass, like the clip setters; the frame
+    // is for `requestRenderMode`, where nothing else may render one.
     this._lodDirty = true;
-    void this._updateLoD();
+    this._viewer.scene.requestRender();
   }
 
   /** Deepest octree level present in the loaded hierarchy so far — grows as
@@ -964,19 +1004,42 @@ export class CopcDataSource {
     );
   }
 
+  /**
+   * Stops loading, cancels everything in flight (including decode tasks
+   * queued in a shared `WorkerPool`), and frees the GPU resources this data
+   * source created. Safe to call after `viewer.destroy()`.
+   */
   destroy(): void {
     if (this._destroyed) return;
     this._destroyed = true;
-    this._removeUpdateListener();
-    this._removeMoveEndListener();
-    this._removeMoveStartListener();
-    clearTimeout(this._trailingFrame);
-    this._rangeFetcher.destroy();
-    this._pager.destroy();
-    if (this._ownsPool) this._workerPool.destroy();
-    this._nodeCache.destroy();
-    this._compressedBytes.clear();
-    this._edl.destroy();
-    this._picker.destroy();
+    // Every step runs even if one before it throws, since `_destroyed` already
+    // keeps a second call from finishing the job; the first error is rethrown.
+    let failed = false;
+    let firstError: unknown;
+    const steps: Array<() => void> = [
+      () => this._removeUpdateListener(),
+      () => this._removeMoveEndListener(),
+      () => this._removeMoveStartListener(),
+      () => clearTimeout(this._trailingFrame),
+      () => this._scheduler.destroy(),
+      () => this._rangeFetcher.destroy(),
+      () => this._pager.destroy(),
+      () => {
+        if (this._ownsPool) this._workerPool.destroy();
+      },
+      () => this._nodeCache.destroy(),
+      () => this._compressedBytes.clear(),
+      () => this._edl.destroy(),
+      () => this._picker.destroy(),
+    ];
+    for (const step of steps) {
+      try {
+        step();
+      } catch (err) {
+        if (!failed) firstError = err;
+        failed = true;
+      }
+    }
+    if (failed) throw firstError;
   }
 }

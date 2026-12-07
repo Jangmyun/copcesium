@@ -11,7 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import * as Cesium from 'cesium';
 import type { Viewer } from 'cesium';
 import type { Hierarchy } from 'copc';
-import type { NodeRenderData } from './types';
+import type { CopcDataSourceOptions, NodeRenderData } from './types';
+import type { WorkerPool } from './worker/WorkerPool';
 
 const create = vi.fn();
 const loadHierarchyPage = vi.fn();
@@ -1795,7 +1796,6 @@ describe('CopcDataSource update loop', () => {
     it('load() rejects a negative or non-finite budget', async () => {
       const { viewer } = makeFakeViewer();
       for (const maxCompressedCacheBytes of [-1, Number.NaN, Infinity]) {
-        mockCopc(undefined);
         await expect(
           CopcDataSource.load('https://example.com/sample.copc.laz', viewer, { maxCompressedCacheBytes }),
         ).rejects.toThrow(RangeError);
@@ -1853,6 +1853,149 @@ describe('CopcDataSource update loop', () => {
     expect(workerPoolDestroy).toHaveBeenCalledTimes(1);
     expect(rangeFetcherDestroy).toHaveBeenCalledTimes(1);
     expect(removePrimitive).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('CopcDataSource lifecycle', () => {
+  const URL = 'https://example.com/sample.copc.laz';
+
+  it('load() rejects an invalid option before fetching anything or spawning workers', async () => {
+    const { viewer } = makeFakeViewer();
+    const bad: CopcDataSourceOptions[] = [
+      { concurrency: 0 },
+      { concurrency: 2.5 },
+      { concurrency: Number.NaN },
+      { sseThreshold: 0 },
+      { sseThreshold: Number.NaN },
+      { pixelSize: Number.NaN },
+      { pixelSize: 0 },
+      { eyeDomeLightingRadius: 0 },
+      { eyeDomeLightingStrength: -1 },
+      { maxCompressedCacheBytes: Number.NaN },
+      { opacity: 2 },
+      { classificationFilter: [999] },
+    ];
+    for (const options of bad) {
+      await expect(CopcDataSource.load(URL, viewer, options), JSON.stringify(options)).rejects.toThrow(
+        RangeError,
+      );
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(workerPoolSizes).toEqual([]);
+  });
+
+  it("load() still accepts 'auto', unset options, and any concurrency with an external pool", async () => {
+    const { viewer } = makeFakeViewer();
+    mockCopc(undefined);
+    (await CopcDataSource.load(URL, viewer, { concurrency: 'auto', sseThreshold: undefined })).destroy();
+    mockCopc(undefined);
+    const externalPool = { run: vi.fn(), destroy: vi.fn(), concurrency: 2 } as unknown as WorkerPool;
+    // Ignored with an external pool, so not checked either.
+    (await CopcDataSource.load(URL, viewer, { concurrency: 0 }, externalPool)).destroy();
+  });
+
+  it('load() destroys the pool it created when construction fails, but not a borrowed one', async () => {
+    const { viewer } = makeFakeViewer();
+    rangeFetcherCtor.mockImplementationOnce(() => {
+      throw new Error('boom');
+    });
+    mockCopc(undefined);
+    await expect(CopcDataSource.load(URL, viewer)).rejects.toThrow('boom');
+    expect(workerPoolSizes).toHaveLength(1);
+    expect(workerPoolDestroy).toHaveBeenCalledTimes(1);
+
+    const externalDestroy = vi.fn();
+    const externalPool = { run: vi.fn(), destroy: externalDestroy, concurrency: 2 } as unknown as WorkerPool;
+    rangeFetcherCtor.mockImplementationOnce(() => {
+      throw new Error('boom');
+    });
+    mockCopc(undefined);
+    await expect(CopcDataSource.load(URL, viewer, {}, externalPool)).rejects.toThrow('boom');
+    expect(externalDestroy).not.toHaveBeenCalled();
+  });
+
+  it('load() tears down the data source when framing the camera throws', async () => {
+    const { viewer } = makeFakeViewer();
+    vi.mocked(viewer.scene.camera.flyToBoundingSphere).mockImplementationOnce(() => {
+      throw new Error('fly failed');
+    });
+    mockCopc(undefined);
+    await expect(CopcDataSource.load(URL, viewer)).rejects.toThrow('fly failed');
+    expect(workerPoolDestroy).toHaveBeenCalledTimes(1);
+    expect(rangeFetcherDestroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('destroy() cancels decode tasks still queued in a shared pool', async () => {
+    mockCopc(undefined);
+    selectNodesMock.mockReturnValue(['0-0-0-0']);
+    const decode = makePendingCancellable<NodeRenderData>();
+    const externalRun = vi.fn(() => decode);
+    const externalDestroy = vi.fn();
+    const externalPool = {
+      run: externalRun,
+      destroy: externalDestroy,
+      concurrency: 2,
+      backlog: 0,
+    } as unknown as WorkerPool;
+    const { viewer, triggerUpdate } = makeFakeViewer();
+    const ds = await CopcDataSource.load(URL, viewer, { debounceMs: 0 }, externalPool);
+    triggerUpdate();
+    await vi.waitFor(() => expect(externalRun).toHaveBeenCalledTimes(1));
+
+    ds.destroy();
+
+    expect(decode.cancel).toHaveBeenCalledTimes(1);
+    expect(externalDestroy).not.toHaveBeenCalled();
+  });
+
+  it('destroy() completes after viewer.destroy(), destroying primitives itself', async () => {
+    mockCopc(undefined);
+    selectNodesMock.mockReturnValue(['0-0-0-0']);
+    workerPoolRun.mockResolvedValueOnce(renderData);
+    const { viewer, addPrimitive, removePrimitive, requestRender, triggerUpdate } = makeFakeViewer();
+    const ds = await CopcDataSource.load(URL, viewer, { debounceMs: 0 });
+    triggerUpdate();
+    await vi.waitFor(() => expect(addPrimitive).toHaveBeenCalledTimes(1));
+    const primitive = addPrimitive.mock.calls[0]![0] as { isDestroyed(): boolean };
+
+    // What Cesium's destroyObject() leaves behind: every scene method throws.
+    const developerError = () => {
+      throw new Cesium.DeveloperError('This object was destroyed, i.e., destroy() was called.');
+    };
+    (viewer as unknown as { isDestroyed: () => boolean }).isDestroyed = () => true;
+    removePrimitive.mockImplementation(developerError);
+    requestRender.mockImplementation(developerError);
+    const internals = ds as unknown as {
+      _edl: { destroy(): void };
+      _picker: { destroy(): void };
+    };
+    const edlDestroy = vi.spyOn(internals._edl, 'destroy');
+    const pickerDestroy = vi.spyOn(internals._picker, 'destroy');
+
+    expect(() => ds.destroy()).not.toThrow();
+
+    expect(removePrimitive).not.toHaveBeenCalled();
+    expect(primitive.isDestroyed()).toBe(true);
+    expect(workerPoolDestroy).toHaveBeenCalledTimes(1);
+    expect(edlDestroy).toHaveBeenCalledTimes(1);
+    expect(pickerDestroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('destroy() runs every teardown step even if one throws, then rethrows', async () => {
+    mockCopc(undefined);
+    const { viewer } = makeFakeViewer();
+    const ds = await CopcDataSource.load(URL, viewer);
+    rangeFetcherDestroy.mockImplementationOnce(() => {
+      throw new Error('fetcher teardown failed');
+    });
+    const internals = ds as unknown as { _picker: { destroy(): void } };
+    const pickerDestroy = vi.spyOn(internals._picker, 'destroy');
+
+    expect(() => ds.destroy()).toThrow('fetcher teardown failed');
+    expect(workerPoolDestroy).toHaveBeenCalledTimes(1);
+    expect(pickerDestroy).toHaveBeenCalledTimes(1);
+    expect(() => ds.destroy()).not.toThrow(); // already destroyed: a no-op
   });
 });
 
@@ -2128,12 +2271,10 @@ describe('CopcDataSource runtime API', () => {
   it('load() rejects a non-positive attenuationFactor or an inverted min/max pixel size', async () => {
     const { viewer } = makeFakeViewer();
 
-    mockCopc(undefined);
     await expect(
       CopcDataSource.load('https://example.com/sample.copc.laz', viewer, { attenuationFactor: -5 }),
     ).rejects.toThrow(RangeError);
 
-    mockCopc(undefined);
     await expect(
       CopcDataSource.load('https://example.com/sample.copc.laz', viewer, { minPixelSize: 8, maxPixelSize: 2 }),
     ).rejects.toThrow(RangeError);
@@ -2168,7 +2309,6 @@ describe('CopcDataSource runtime API', () => {
   });
 
   it('load() rejects an out-of-range opacity option', async () => {
-    mockCopc(undefined);
     const { viewer } = makeFakeViewer();
     await expect(
       CopcDataSource.load('https://example.com/sample.copc.laz', viewer, { opacity: -5 }),
@@ -2213,13 +2353,11 @@ describe('CopcDataSource runtime API', () => {
   });
 
   it('load() rejects invalid eyeDomeLighting strength/radius options', async () => {
-    mockCopc(undefined);
     const { viewer } = makeFakeViewer();
     await expect(
       CopcDataSource.load('https://example.com/sample.copc.laz', viewer, { eyeDomeLightingStrength: -1 }),
     ).rejects.toThrow(RangeError);
 
-    mockCopc(undefined);
     await expect(
       CopcDataSource.load('https://example.com/sample.copc.laz', viewer, { eyeDomeLightingRadius: 0 }),
     ).rejects.toThrow(RangeError);
@@ -2273,11 +2411,9 @@ describe('CopcDataSource runtime API', () => {
     }).toThrow(RangeError);
     expect(ds.clipMode).toBe('outside'); // state unchanged after the throw
 
-    mockCopc(undefined);
     await expect(
       CopcDataSource.load('https://example.com/sample.copc.laz', viewer, { clipBoxes: [singular] }),
     ).rejects.toThrow(RangeError);
-    mockCopc(undefined);
     await expect(
       CopcDataSource.load('https://example.com/sample.copc.laz', viewer, {
         clipMode: 'foo' as never,
@@ -2299,13 +2435,13 @@ describe('CopcDataSource runtime API', () => {
 
   it('hands selectNodes a clip cull that follows the live clip regions (#228)', async () => {
     mockCopc(undefined);
-    const { viewer } = makeFakeViewer();
+    const { viewer, triggerMoveEnd } = makeFakeViewer();
     const ds = await CopcDataSource.load('https://example.com/sample.copc.laz', viewer, {
       sseThreshold: 250,
       debounceMs: 1_000_000,
     });
     selectNodesMock.mockClear();
-    ds.sseThreshold = 100; // runs a pass at once
+    triggerMoveEnd(); // runs a pass at once
     const { isClippedAway } = selectNodesMock.mock.calls[0]![0] as {
       isClippedAway: (sphere: Cesium.BoundingSphere) => boolean;
     };
@@ -2348,18 +2484,27 @@ describe('CopcDataSource runtime API', () => {
     expect(internals._getSphere('0-0-0-0')).toBe(internals._getBaseSphere('0-0-0-0'));
   });
 
-  it('sseThreshold get/set triggers an immediate LoD pass', async () => {
+  it('sseThreshold set marks the LoD dirty and asks for a frame; the next pass uses it', async () => {
     mockCopc(undefined);
-    const { viewer } = makeFakeViewer();
+    const { viewer, requestRender, triggerMoveEnd } = makeFakeViewer();
     const ds = await CopcDataSource.load('https://example.com/sample.copc.laz', viewer, {
       sseThreshold: 250,
       debounceMs: 1_000_000,
     });
     selectNodesMock.mockClear();
+    requestRender.mockClear();
+    const internals = ds as unknown as { _lodDirty: boolean };
+    internals._lodDirty = false;
 
     expect(ds.sseThreshold).toBe(250);
     ds.sseThreshold = 100;
     expect(ds.sseThreshold).toBe(100);
+    // No pass on assignment: a slider would otherwise run one per input event.
+    expect(selectNodesMock).not.toHaveBeenCalled();
+    expect(internals._lodDirty).toBe(true);
+    expect(requestRender).toHaveBeenCalled();
+
+    triggerMoveEnd();
     expect(selectNodesMock).toHaveBeenCalledWith(expect.objectContaining({ sseThreshold: 100 }));
   });
 
@@ -2587,9 +2732,7 @@ describe('CopcDataSource skipIdleLoD', () => {
   it('runs a pass after a setter that affects selection', async () => {
     const { ds, triggerUpdate } = await settle(true);
     ds.sseThreshold = 100;
-    await vi.waitFor(() => expect(selectNodesMock).toHaveBeenCalledTimes(1));
-    selectNodesMock.mockClear();
-    (ds as unknown as { _lodDirty: boolean })._lodDirty = true;
+    expect(selectNodesMock).not.toHaveBeenCalled();
     triggerUpdate();
     expect(selectNodesMock).toHaveBeenCalledTimes(1);
   });

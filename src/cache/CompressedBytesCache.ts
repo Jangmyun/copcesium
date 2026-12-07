@@ -68,8 +68,10 @@ export class CompressedBytesCache {
   }
 
   set(key: string, chunk: Uint8Array): void {
+    // `maxBytes` of 0 turns the cache off (the default): skip the copy that
+    // would only be dropped below.
+    if (this.maxBytes <= 0) return;
     const entry = this.pack(chunk);
-    // Also covers `maxBytes` of 0, which turns the cache off.
     if (entry.data.byteLength > this.maxBytes) return;
     const previous = this.entries.get(key);
     if (previous !== undefined) {
@@ -92,7 +94,7 @@ export class CompressedBytesCache {
   }
 
   private pack(chunk: Uint8Array): Entry {
-    const ranges = this.maxBytes > 0 ? usedLayerRanges(chunk, this.pointFormat) : null;
+    const ranges = usedLayerRanges(chunk, this.pointFormat);
     const kept = ranges?.reduce((sum, r) => sum + r.end - r.begin, 0) ?? chunk.byteLength;
     if (ranges === null || kept >= chunk.byteLength) {
       return { data: chunk.slice(), length: chunk.byteLength, ranges: null };

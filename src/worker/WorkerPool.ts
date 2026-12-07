@@ -41,6 +41,14 @@ export interface WorkerCancelRequest {
   cancel: true;
 }
 
+/**
+ * How a pool rejects with an error the worker itself reported in its
+ * response: the task's own code threw (a corrupt chunk, say), as opposed to
+ * the pool giving up on it (a timeout, a crashed worker, `destroy()`). Running
+ * the same input again fails the same way.
+ */
+export type WorkerReportedError = Error & { fromWorker: true };
+
 /** A `run()` result whose underlying task can be abandoned early. */
 export type CancellablePromise<T> = Promise<T> & { cancel: () => void };
 
@@ -53,7 +61,9 @@ interface Task {
   transfer: Transferable[];
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timeoutMs: number;
+  /** Armed when the task reaches a worker, so time spent queued doesn't count. */
+  timer: ReturnType<typeof setTimeout> | undefined;
   /** Higher runs first among queued tasks; equal priorities keep FIFO order. */
   priority: number;
   queuedAt: number;
@@ -140,10 +150,12 @@ export class WorkerPool {
   }
 
   /**
-   * @param timeoutMs Rejects (and frees up the worker/queue slot) if no
-   *   response arrives in time — a hung Range Request or a wasm decode that
-   *   never returns would otherwise wedge that node forever, since nothing
-   *   else would ever remove it from `pending`.
+   * @param timeoutMs Rejects (and replaces the worker) if no response arrives
+   *   this long after the task reaches a worker — a wasm decode that never
+   *   returns would otherwise wedge that worker forever, since nothing else
+   *   would ever remove it from `pending`. Time spent waiting in the queue
+   *   doesn't count: behind a long backlog a healthy task would otherwise
+   *   time out before it ever ran.
    * @param priority Among tasks waiting for a worker, higher goes first;
    *   equal priorities run in the order they were submitted. Default `0`, so
    *   callers that never pass it get plain FIFO.
@@ -163,7 +175,8 @@ export class WorkerPool {
         transfer,
         resolve: resolve as (value: unknown) => void,
         reject,
-        timer: setTimeout(() => this._handleTimeout(task), timeoutMs),
+        timeoutMs,
+        timer: undefined,
         priority,
         queuedAt: this.now(),
         startedAt: null,
@@ -220,6 +233,7 @@ export class WorkerPool {
 
   private _start(worker: Worker, task: Task): void {
     task.startedAt = this.now();
+    task.timer = setTimeout(() => this._handleTimeout(task), task.timeoutMs);
     pushSample(this.waitTimes, task.startedAt - task.queuedAt, TIMING_WINDOW);
     this.pending.set(worker, task);
     worker.postMessage({ id: task.id, payload: task.message } satisfies WorkerRequest, task.transfer);
@@ -243,8 +257,9 @@ export class WorkerPool {
     if (!e.data.error) this._finished(task);
 
     if (e.data.error) {
-      const err = new Error(e.data.error.message);
+      const err = new Error(e.data.error.message) as WorkerReportedError;
       err.name = e.data.error.name;
+      err.fromWorker = true;
       task.reject(err);
     } else {
       task.resolve(e.data.result);
@@ -272,11 +287,6 @@ export class WorkerPool {
       // it. Replace it the way a crashed worker is replaced.
       this._replaceWorker(worker);
       return;
-    }
-    const queueIndex = this.queue.indexOf(task);
-    if (queueIndex !== -1) {
-      this.queue.splice(queueIndex, 1);
-      task.reject(new Error('WorkerPool: task timed out waiting for an idle worker'));
     }
   }
 
