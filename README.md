@@ -232,7 +232,7 @@ interface CopcDataSourceOptions {
 | Option | Default | Description |
 | --- | --- | --- |
 | `proj` | `'EPSG:4326'` | Source CRS identifier. Auto-detected from the file's WKT when omitted. |
-| `projDef` | `null` | proj4 definition string for `proj`, when proj4 doesn't already know it. |
+| `projDef` | `null` | proj4 definition string for `proj`, when proj4 doesn't already know it. An `EPSG:<code>` in the built-in table needs none. |
 | `geoidOffset` | `0` | Meters to add to every point's height — local geoid separation from the WGS84 ellipsoid, if the file's vertical datum isn't already ellipsoidal. |
 | `zFactor` | auto-detected | Factor converting the file's Z unit to meters. Detected from the WKT's vertical unit when present, even if `proj`/`projDef` is overridden. |
 | `xyFactor` | auto-detected | Factor converting the file's XY unit to meters (used for bounding-sphere sizing). |
