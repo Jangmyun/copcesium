@@ -60,6 +60,7 @@ const renderData: NodeRenderData = {
   elevations: new Uint16Array([32768]),
   pointCount: 1,
   maxIntensity: 1000,
+  maxColor: 255,
 };
 
 const style = {
@@ -73,6 +74,7 @@ const style = {
   classMask: [new Cesium.Cartesian4(-1, -1, -1, -1), new Cesium.Cartesian4(-1, -1, -1, -1)],
   opacity: 1,
   heightOffset: 0,
+  maxColorSeen: 255,
   clip: createClipState(undefined, undefined, 'inside'),
 };
 
@@ -389,6 +391,52 @@ describe('PointCloudPrimitive clipping uniforms', () => {
     expect(pickCmd.uniformMap.u_clipPlanes!()).toBe(uniforms().u_clipPlanes!());
     expect(pickCmd.uniformMap.u_clipBoxCount!()).toBe(0);
     expect(pickCmd.uniformMap.u_clipBoxes!()).toBe(uniforms().u_clipBoxes!());
+  });
+});
+
+describe('PointCloudPrimitive RGB scale', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  function rgbScale(maxColor: number, maxColorSeen: number): unknown {
+    const primitive = new PointCloudPrimitive({ ...renderData, maxColor }, sphere, {
+      ...style,
+      maxColorSeen,
+    });
+    primitive.update(frame());
+    const opts = vi.mocked(
+      Cesium.DrawCommand as unknown as (o: { uniformMap: Record<string, () => unknown> }) => void,
+    ).mock.lastCall![0];
+    return opts.uniformMap.u_rgbScale!();
+  }
+
+  it('leaves the baked colour alone when the node and the file agree', () => {
+    expect(rgbScale(255, 255)).toBe(1); // 8-bit file
+    expect(rgbScale(65280, 65280)).toBe(1); // 16-bit file
+    expect(rgbScale(-1, -1)).toBe(1); // no RGB: baked from the palette already
+  });
+
+  // A node whose channels all stay <= 255 was baked as 8-bit, 257x too bright
+  // once another node shows the file is 16-bit.
+  it('scales an 8-bit-looking node of a 16-bit file back down', () => {
+    expect(rgbScale(200, 65280)).toBeCloseTo(1 / 257);
+  });
+
+  it('falls back to the classification palette while every RGB seen is zero', () => {
+    expect(rgbScale(0, 0)).toBe(0);
+    // ...but a black node in a coloured file stays black.
+    expect(rgbScale(0, 255)).toBe(1);
+  });
+
+  it('follows maxColorSeen as later nodes raise it', () => {
+    const liveStyle = { ...style, maxColorSeen: 200 };
+    const primitive = new PointCloudPrimitive({ ...renderData, maxColor: 200 }, sphere, liveStyle);
+    primitive.update(frame());
+    const opts = vi.mocked(
+      Cesium.DrawCommand as unknown as (o: { uniformMap: Record<string, () => unknown> }) => void,
+    ).mock.calls[0]![0];
+    expect(opts.uniformMap.u_rgbScale!()).toBe(1);
+    liveStyle.maxColorSeen = 40000;
+    expect(opts.uniformMap.u_rgbScale!()).toBeCloseTo(1 / 257);
   });
 });
 

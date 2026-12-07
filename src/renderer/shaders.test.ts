@@ -93,6 +93,12 @@ describe('vertexShaderSource', () => {
     expect(vertexShaderSource).not.toContain(`u_colorMode == ${COLOR_MODE.rgb}`);
   });
 
+  it("falls back to the palette in 'rgb' mode when the node has no usable colour", () => {
+    expect(vertexShaderSource).toContain(
+      'rgb = u_rgbScale > 0.0 ? color.rgb * u_rgbScale : classificationColor(c);',
+    );
+  });
+
   it('declares the attributes and uniforms the primitive binds', () => {
     for (const decl of [
       'in float intensity;',
@@ -100,6 +106,7 @@ describe('vertexShaderSource', () => {
       'in float elevation;',
       'uniform int u_colorMode;',
       'uniform vec2 u_intensityRange;',
+      'uniform float u_rgbScale;',
       'uniform ivec4 u_classMask[2];',
       'uniform float u_opacity;',
       'uniform int u_sizeMode;',

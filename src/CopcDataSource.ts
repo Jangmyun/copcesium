@@ -129,7 +129,7 @@ const DEFAULT_OPTIONS: Required<Omit<CopcDataSourceOptions, OpenEndedOption>> = 
   viewAxisBias: 2,
   prefetchFrustumFactor: 1.8,
   maxPrefetchNodes: 50,
-  prefetchIdleOnly: false,
+  prefetchIdleOnly: true,
   decodeBackpressure: false,
   strictCacheBudget: false,
   preUploadHidden: false,

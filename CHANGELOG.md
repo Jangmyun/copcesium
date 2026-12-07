@@ -51,6 +51,15 @@ All notable changes to this project are documented here. This project follows
 
 ### Changed
 
+- `prefetchIdleOnly` is now on by default: prefetch waits until every load
+  for the current view has finished. In controlled-network replays the
+  whole walk at 20 Mbps took 5-25% less time to show its visible nodes on
+  Autzen (two replays) and 18% less on SoFi, and gaps on the SoFi pan route
+  were 14-22% shorter at 20, 50 and 100 Mbps. The one case it lost was the
+  Millsite pan route at 50 Mbps: visible nodes 7.5% (50 ms, one measurement
+  step) later, within run-to-run spread; no other case was more than 1%
+  slower. Up to 5% more bytes are fetched. Pass `prefetchIdleOnly: false`
+  for the previous behaviour.
 - `adaptiveMergeGap` is now on by default. In controlled-network replays
   it matched the best fixed gap on every dataset and link, was up to 17%
   faster than contiguous-only merging (Millsite, 100 ms), and did not slow
@@ -70,6 +79,14 @@ All notable changes to this project are documented here. This project follows
   same backoff as a failed fetch (1 s, doubling to 30 s, reset only once an
   upload succeeds). Buffers made before the failure are freed instead of
   leaked.
+- **Dark parts of 16-bit RGB files drawn up to 257x too bright.** Whether a
+  file's colour is 8- or 16-bit was guessed per node, from that node's
+  brightest channel, so a node whose colour all stayed at or below 255 in a
+  16-bit file was scaled as 8-bit. Nodes are now corrected in the shader once
+  any node shows the file is 16-bit, with no re-decode.
+- **Files with RGB fields that are all zero drawn black in `'rgb'` mode.**
+  These now get the classification palette, like files without RGB, until a
+  node with non-zero colour arrives.
 - **Points culled or clipped by the near/far planes after a large `heightOffset`.**
   Cesium culls each node, and the Eye-Dome Lighting composite, by a bounding
   sphere, and LoD selection, the per-frame visibility pass and the pick

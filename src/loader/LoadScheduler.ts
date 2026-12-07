@@ -389,6 +389,7 @@ export class LoadScheduler {
 
       const boundingSphere = this._getSphere(key);
       this._style.growAutoIntensityRange(renderData.maxIntensity);
+      this._style.growColorRange(renderData.maxColor);
       // Timed from inside the primitive rather than around this call: the GPU
       // work happens on the first frame the node is drawn, because that is
       // when `frameState.context` exists. Wrapping the constructor measured
