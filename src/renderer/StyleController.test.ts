@@ -48,6 +48,16 @@ describe('StyleController', () => {
     expect(pinned.intensityRange).toEqual([0, 10]);
   });
 
+  it('tracks the highest raw RGB of any node, starting from none', () => {
+    const ctl = new StyleController(OPTIONS, () => {});
+    expect(ctl.style.maxColorSeen).toBe(-1);
+    ctl.growColorRange(0);
+    expect(ctl.style.maxColorSeen).toBe(0);
+    ctl.growColorRange(65280);
+    ctl.growColorRange(200);
+    expect(ctl.style.maxColorSeen).toBe(65280);
+  });
+
   // Unpinning used to reset the top to 1, saturating every loaded node until
   // a brighter one arrived.
   it('unpinning restores the range the loaded nodes reach', () => {

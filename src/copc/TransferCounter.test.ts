@@ -25,6 +25,13 @@ function rangeResponse(total = 1_000_000, status = 206, bodyLength = 0) {
   };
 }
 
+/** A fetch the server never answers; rejects only when its signal aborts. */
+function hangingFetch(_url: string, init: { signal: AbortSignal }) {
+  return new Promise((_resolve, reject) => {
+    init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+  });
+}
+
 describe('parseContentRangeTotal', () => {
   it('reads the total after the slash', () => {
     expect(parseContentRangeTotal('bytes 0-1023/26520151628')).toBe(26520151628);
@@ -84,9 +91,10 @@ describe('createCountingGetter', () => {
 
     await get(100, 200);
 
-    expect(fetchMock).toHaveBeenCalledWith('https://example.com/f.copc.laz', {
-      headers: { Range: 'bytes=100-199' },
-    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://example.com/f.copc.laz',
+      expect.objectContaining({ headers: { Range: 'bytes=100-199' } }),
+    );
   });
 
   it('throws with the status attached on a non-206, so isRetryable() can classify it', async () => {
@@ -113,6 +121,34 @@ describe('createCountingGetter', () => {
 
     expect(counter.fileBytes).toBe(26520151628);
     expect(counter.requestCount).toBe(2);
+  });
+
+  it('ends a stalled request with a TimeoutError instead of waiting forever', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const counter = new TransferCounter();
+      fetchMock.mockImplementation(hangingFetch);
+      const get = createCountingGetter('https://example.com/f.copc.laz', counter, undefined, 1000);
+
+      const request = get(0, 10);
+      const rejection = expect(request).rejects.toMatchObject({ name: 'TimeoutError' });
+      await vi.advanceTimersByTimeAsync(1000);
+      await rejection;
+      expect(counter.requestCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts an in-flight request when its signal fires', async () => {
+    const counter = new TransferCounter();
+    fetchMock.mockImplementation(hangingFetch);
+    const controller = new AbortController();
+    const get = createCountingGetter('https://example.com/f.copc.laz', counter, controller.signal);
+
+    const request = get(0, 10);
+    controller.abort();
+    await expect(request).rejects.toMatchObject({ name: 'AbortError' });
   });
 
   it('tolerates a response with no headers at all', async () => {

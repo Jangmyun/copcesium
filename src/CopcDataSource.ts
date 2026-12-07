@@ -168,7 +168,7 @@ const DEFAULT_OPTIONS: Required<Omit<CopcDataSourceOptions, OpenEndedOption>> = 
   viewAxisBias: 2,
   prefetchFrustumFactor: 1.8,
   maxPrefetchNodes: 50,
-  prefetchIdleOnly: false,
+  prefetchIdleOnly: true,
   decodeBackpressure: false,
   strictCacheBudget: false,
   preUploadHidden: false,
@@ -259,7 +259,11 @@ export class CopcDataSource {
    *  visible until its replacement is ready. */
   private _lodUnsettled = false;
   /** Feeds the predicted pose for `prefetchLookaheadMs`; unused when it is unset. */
-  private readonly _motion = new CameraMotionTracker({ dampTauMs: 150 });
+  private readonly _motion = new CameraMotionTracker({
+    dampTauMs: 150,
+    // Only 'damped' is ever predicted here; blend scoring would be per-frame waste.
+    trackBlendErrors: false,
+  });
   private _destroyed = false;
   private readonly _picker = new PointPicker();
 
@@ -281,6 +285,7 @@ export class CopcDataSource {
       hierarchy.rootHalfSize,
       project,
       options.xyFactor,
+      options.zFactor,
     );
     this._styleCtl = new StyleController(options, () => this._viewer.scene.requestRender());
     this._edl = new EyeDomeLighting(
@@ -310,6 +315,10 @@ export class CopcDataSource {
       () => {
         this._lodDirty = true;
         this._updateLoD();
+      },
+      () => {
+        this._lodDirty = true;
+        this._viewer.scene.requestRender();
       },
     );
     this._rangeFetcher = new RangeFetcher(
@@ -1014,6 +1023,7 @@ export class CopcDataSource {
       () => clearTimeout(this._trailingFrame),
       () => this._scheduler.destroy(),
       () => this._rangeFetcher.destroy(),
+      () => this._pager.destroy(),
       () => {
         if (this._ownsPool) this._workerPool.destroy();
       },

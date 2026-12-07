@@ -135,4 +135,25 @@ describe('CameraMotionTracker', () => {
       expect(p).toBeLessThanOrEqual(0.01 * 300 + 1e-6);
     });
   });
+
+  it('gives bit-identical damped predictions with blend error tracking off', () => {
+    const on = new CameraMotionTracker({ dampTauMs: 150 });
+    const off = new CameraMotionTracker({ dampTauMs: 150, trackBlendErrors: false });
+    // A turning, accelerating path with a jump and a long gap, to cover resets too.
+    const at = (t: number): MotionSample => {
+      const jump = t > 1500 ? 50_000 : 0;
+      const dir: Vec3 = [Math.cos(t * 0.0007), Math.sin(t * 0.0007), 0];
+      return sample(t, [R + jump, t * 0.01 + t * t * 1e-6, 100 + Math.sin(t / 90)], dir);
+    };
+    const times: number[] = [];
+    for (let t = 0; t <= 3000; t += 16 + (t % 7)) times.push(t);
+    times.push(6000, 6016, 6033);
+    for (const t of times) {
+      expect(off.update(at(t))).toBe(on.update(at(t)));
+      for (const horizon of [0, 50, 150, 250]) {
+        expect(off.predict(horizon, 'damped')).toEqual(on.predict(horizon, 'damped'));
+      }
+    }
+    expect(off.weights(500)).toEqual({ persistence: 0.5, cv: 0.5 });
+  });
 });

@@ -16,7 +16,22 @@
  */
 import type * as Cesium from 'cesium';
 
-const FRUSTUM_FIELDS = ['fov', 'fovy', 'aspectRatio', 'near', 'far', 'width', 'xOffset', 'yOffset'] as const;
+// `left`/`right`/`top`/`bottom` are a PerspectiveOffCenterFrustum's whole
+// shape; the other frustum types have no such fields, so they read as NaN there.
+const FRUSTUM_FIELDS = [
+  'fov',
+  'fovy',
+  'aspectRatio',
+  'near',
+  'far',
+  'width',
+  'xOffset',
+  'yOffset',
+  'left',
+  'right',
+  'top',
+  'bottom',
+] as const;
 
 /** Fills `out` in place when given, so a per-pass caller can reuse one buffer. */
 export function viewSignature(

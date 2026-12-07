@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type * as Cesium from 'cesium';
+import * as Cesium from 'cesium';
 import { sameView, viewSignature } from './viewSignature';
 
 function fakeCamera(x: number): Cesium.Camera {
@@ -33,5 +33,33 @@ describe('viewSignature', () => {
     const result = viewSignature(fakeCamera(1), 800, 600, out);
     expect(result).toBe(out);
     expect(out).toEqual(viewSignature(fakeCamera(1), 800, 600));
+  });
+
+  it('tells apart off-center frustums that differ only in their extents', () => {
+    const offCenter = (top: number): Cesium.Camera =>
+      ({
+        ...fakeCamera(1),
+        frustum: new Cesium.PerspectiveOffCenterFrustum({
+          left: -1,
+          right: 1,
+          top,
+          bottom: -1,
+          near: 1,
+          far: 100,
+        }),
+      }) as unknown as Cesium.Camera;
+    const sig = viewSignature(offCenter(1), 800, 600);
+    expect(sameView(sig, viewSignature(offCenter(1), 800, 600))).toBe(true);
+    expect(sameView(sig, viewSignature(offCenter(0.5), 800, 600))).toBe(false);
+  });
+
+  it('keeps a PerspectiveFrustum signature stable: it has no off-center extents', () => {
+    const camera = {
+      ...fakeCamera(1),
+      frustum: new Cesium.PerspectiveFrustum({ fov: 1, aspectRatio: 2, near: 1, far: 100 }),
+    } as unknown as Cesium.Camera;
+    const sig = viewSignature(camera, 800, 600);
+    expect(sig.slice(-4).every(Number.isNaN)).toBe(true);
+    expect(sameView(sig, viewSignature(camera, 800, 600))).toBe(true);
   });
 });

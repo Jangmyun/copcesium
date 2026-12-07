@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import proj4 from 'proj4';
 import { describe, expect, it } from 'vitest';
 import { detectCrs } from './detectCrs';
 
@@ -186,6 +187,97 @@ describe('detectCrs', () => {
 
       expect(result!.projDef).toBe(wkt);
       expect(result!.warning).toBeUndefined();
+    });
+  });
+
+  describe('WKT2 compound CRS', () => {
+    // `projinfo EPSG:5186+5193 -o WKT2_2019 --single-line` (PROJ 9).
+    const kgd2002PlusKvd1964 =
+      'COMPOUNDCRS["KGD2002 / Central Belt 2010 + KVD1964 height",PROJCRS["KGD2002 / Central Belt 2010",' +
+      'BASEGEOGCRS["KGD2002",DATUM["Korean Geodetic Datum 2002",ELLIPSOID["GRS 1980",6378137,298.257222101,' +
+      'LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],ID["EPSG",4737]],' +
+      'CONVERSION["Korea Central Belt 2010",METHOD["Transverse Mercator",ID["EPSG",9807]],' +
+      'PARAMETER["Latitude of natural origin",38,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8801]],' +
+      'PARAMETER["Longitude of natural origin",127,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8802]],' +
+      'PARAMETER["Scale factor at natural origin",1,SCALEUNIT["unity",1],ID["EPSG",8805]],' +
+      'PARAMETER["False easting",200000,LENGTHUNIT["metre",1],ID["EPSG",8806]],' +
+      'PARAMETER["False northing",600000,LENGTHUNIT["metre",1],ID["EPSG",8807]]],CS[Cartesian,2],' +
+      'AXIS["northing (X)",north,ORDER[1],LENGTHUNIT["metre",1]],AXIS["easting (Y)",east,ORDER[2],' +
+      'LENGTHUNIT["metre",1]],USAGE[SCOPE["Cadastre, topographic mapping."],' +
+      'AREA["Republic of Korea (South Korea) - onshore between 126°E and 128°E."],BBOX[33.14,126,38.33,128]],' +
+      'ID["EPSG",5186]],VERTCRS["KVD1964 height",VDATUM["Korean Vertical Datum 1964"],CS[vertical,1],' +
+      'AXIS["gravity-related height (H)",up,LENGTHUNIT["metre",1]],USAGE[SCOPE["Geodesy, engineering survey."],' +
+      'AREA["Republic of Korea (South Korea) - onshore."],BBOX[33.14,124.53,38.64,131.01]],ID["EPSG",5193]]]';
+
+    it('detects the projected part of a WKT2 COMPOUNDCRS', () => {
+      const result = detectCrs(kgd2002PlusKvd1964, SAMPLE_URL);
+
+      expect(result).not.toBeNull();
+      expect(result!.projDef).not.toContain('COMPOUNDCRS');
+      expect(result!.xyFactor).toBe(1);
+      expect(result!.zFactor).toBe(1);
+      // Easting/northing in, longitude/latitude out (PROJ `cs2cs` reference).
+      const [lon, lat] = proj4(result!.proj, 'EPSG:4326', [210000, 620000]);
+      expect(lon).toBeCloseTo(127.114132838, 6);
+      expect(lat).toBeCloseTo(38.180127666, 6);
+    });
+
+    // `projinfo EPSG:4269+6360 -o WKT2_2019 --single-line`, USAGE blocks removed.
+    const nad83PlusNavd88Ft =
+      'COMPOUNDCRS["NAD83 + NAVD88 height (ftUS)",GEOGCRS["NAD83",DATUM["North American Datum 1983",' +
+      'ELLIPSOID["GRS 1980",6378137,298.257222101,LENGTHUNIT["metre",1]]],' +
+      'PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],CS[ellipsoidal,2],' +
+      'AXIS["geodetic latitude (Lat)",north,ORDER[1],ANGLEUNIT["degree",0.0174532925199433]],' +
+      'AXIS["geodetic longitude (Lon)",east,ORDER[2],ANGLEUNIT["degree",0.0174532925199433]],ID["EPSG",4269]],' +
+      'VERTCRS["NAVD88 height (ftUS)",VDATUM["North American Vertical Datum 1988"],CS[vertical,1],' +
+      'AXIS["gravity-related height (H)",up,LENGTHUNIT["US survey foot",0.304800609601219]],ID["EPSG",6360]]]';
+
+    it('recognises a WKT2 compound over GEOGCRS as geographic and keeps its vertical unit', () => {
+      const result = detectCrs(nad83PlusNavd88Ft, SAMPLE_URL);
+
+      expect(result).toEqual({ proj: 'EPSG:4326', projDef: null, zFactor: 0.304800609601219, xyFactor: 111320 });
+    });
+
+    it('keeps a WKT1 COMPD_CS geographic CRS vertical unit too', () => {
+      const wkt =
+        'COMPD_CS["WGS 84 + height (ft)",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],' +
+        'PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],' +
+        'VERT_CS["height (ft)",VERT_DATUM["d",2005],UNIT["foot",0.3048]]]';
+
+      expect(detectCrs(wkt, SAMPLE_URL)!.zFactor).toBe(0.3048);
+    });
+  });
+
+  describe('geographic datum', () => {
+    it.each([
+      [
+        'NAD27',
+        'GEOGCRS["NAD27",DATUM["North American Datum 1927",ELLIPSOID["Clarke 1866",6378206.4,294.978698213898,' +
+          'LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],ID["EPSG",4267]]',
+      ],
+      [
+        'Tokyo',
+        'GEOGCS["Tokyo",DATUM["Tokyo",SPHEROID["Bessel 1841",6377397.155,299.1528128]],' +
+          'PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433],AUTHORITY["EPSG","4301"]]',
+      ],
+      [
+        'a TOWGS84 shift',
+        'GEOGCS["X",DATUM["X",SPHEROID["GRS 1980",6378137,298.257222101],TOWGS84[1,2,3,0,0,0,0]],' +
+          'PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]',
+      ],
+    ])('still reads %s as EPSG:4326 but warns that no datum shift is applied', (_name, wkt) => {
+      const result = detectCrs(wkt, SAMPLE_URL)!;
+
+      expect(result.proj).toBe('EPSG:4326');
+      expect(result.warning).toMatch(/no datum shift/);
+    });
+
+    it('does not warn for WGS84 or a GRS80 datum', () => {
+      const nad83 =
+        'GEOGCS["NAD83",DATUM["North_American_Datum_1983",SPHEROID["GRS 1980",6378137,298.257222101],' +
+        'TOWGS84[0,0,0,0,0,0,0]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]';
+
+      expect(detectCrs(nad83, SAMPLE_URL)!.warning).toBeUndefined();
     });
   });
 

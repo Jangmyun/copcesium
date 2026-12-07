@@ -58,6 +58,13 @@ export interface PointStyle {
   /** Alpha multiplier applied to every point's colour, 0..1. */
   opacity: number;
   /**
+   * Highest raw RGB of any node decoded so far, or -1 before any node with
+   * colour. The worker can only guess 8- vs 16-bit from one node, so a dark
+   * node of a 16-bit file comes out 257x too bright until this says the
+   * dataset is 16-bit; the shader then scales that node back down.
+   */
+  maxColorSeen: number;
+  /**
    * Meters to shift every point along its node's local "up" (the ECEF
    * direction from Earth's center through the node origin), for correcting a
    * vertical-datum/geoid mismatch between the point cloud and the globe.
@@ -194,6 +201,8 @@ export class PointCloudPrimitive {
   private _classifications: Uint8Array | null;
   private _elevations: Uint16Array | null;
   private _pointCount: number;
+  /** `NodeRenderData.maxColor`: kept after upload for `_rgbScale()`. */
+  private readonly _maxColor: number;
   /** The node's sphere as drawn, shifted in place along `_up` with
    *  `heightOffset` like the points; `_baseCenter` is where the data puts it. */
   private readonly _boundingSphere: Cesium.BoundingSphere;
@@ -209,6 +218,9 @@ export class PointCloudPrimitive {
   private _onGpuInit: ((startedAt: number, endedAt: number) => void) | null;
   private readonly _preUploadHidden: boolean;
   private readonly _gpuBudget: GpuInitBudget | null;
+  /** Told when `_initGpu()` throws, so the node can be loaded again later;
+   *  without it the failure is only logged and the node stays undrawn. */
+  private readonly _onGpuInitFailed: ((err: unknown) => void) | null;
   // Raw buffer handles retained past `_initGpu()` (unlike the CPU TypedArrays,
   // which are freed) so `readPointAttributes()` can read a single point's
   // worth of bytes back from the GPU on demand, without keeping a full CPU
@@ -230,7 +242,12 @@ export class PointCloudPrimitive {
     boundingSphere: Cesium.BoundingSphere,
     style: PointStyle,
     onGpuInit?: (startedAt: number, endedAt: number) => void,
-    gpu?: { preUploadHidden?: boolean; budget?: GpuInitBudget; edl?: EyeDomeLighting },
+    gpu?: {
+      preUploadHidden?: boolean;
+      budget?: GpuInitBudget;
+      edl?: EyeDomeLighting;
+      onGpuInitFailed?: (err: unknown) => void;
+    },
   ) {
     this._positions = renderData.positions;
     this._quantized = renderData.quantization !== undefined;
@@ -251,6 +268,7 @@ export class PointCloudPrimitive {
     this._classifications = renderData.classifications;
     this._elevations = renderData.elevations;
     this._pointCount = renderData.pointCount;
+    this._maxColor = renderData.maxColor;
     this._boundingSphere = Cesium.BoundingSphere.clone(boundingSphere);
     this._baseCenter = Cesium.Cartesian3.clone(boundingSphere.center);
     this._style = style;
@@ -263,6 +281,7 @@ export class PointCloudPrimitive {
     this._onGpuInit = onGpuInit ?? null;
     this._preUploadHidden = gpu?.preUploadHidden ?? false;
     this._gpuBudget = gpu?.budget ?? null;
+    this._onGpuInitFailed = gpu?.onGpuInitFailed ?? null;
     this._positionBuffer = null;
     this._intensityBuffer = null;
     this._classificationBuffer = null;
@@ -290,11 +309,13 @@ export class PointCloudPrimitive {
         this._onGpuInit?.(startedAt, performance.now());
         this._onGpuInit = null;
       } catch (err) {
-        console.error(
-          '[PointCloudPrimitive] GPU initialization failed; excluding this node from rendering:',
-          err,
-        );
         this._destroyed = true;
+        if (this._onGpuInitFailed) this._onGpuInitFailed(err);
+        else
+          console.error(
+            '[PointCloudPrimitive] GPU initialization failed; excluding this node from rendering:',
+            err,
+          );
         return;
       }
     } else {
@@ -313,6 +334,19 @@ export class PointCloudPrimitive {
     frameState.commandList.push(
       this._edl && this._appliedOpaque ? this._edl.apply(frameState, this._cmd!) : this._cmd,
     );
+  }
+
+  /**
+   * Multiplier on the baked RGB in `'rgb'` mode, or 0 for the classification
+   * palette. A node with every channel <= 255 was baked as 8-bit; in a file
+   * that turns out 16-bit its true value is the baked one / 257. A file whose
+   * colour is zero everywhere so far has none worth showing.
+   */
+  private _rgbScale(): number {
+    if (this._maxColor < 0) return 1; // no RGB: already baked from the palette
+    const seen = this._style.maxColorSeen;
+    if (seen === 0) return 0;
+    return this._maxColor <= 255 && seen > 255 ? 1 / 257 : 1;
   }
 
   // RenderState.fromCache memoizes by contents, so this is cheap to call on
@@ -403,16 +437,23 @@ export class PointCloudPrimitive {
 
     let va: { destroy(): void } | null = null;
     let sp: { destroy(): void } | null = null;
+    // Until `va` owns them, a throw would leak the buffers made so far.
+    const buffers: { destroy(): void }[] = [];
     try {
       // Retained on `this` (not just local vars) for position/intensity/
       // classification — readPointAttributes() reads them back directly by
       // pointIndex on a pick hit, instead of keeping a full CPU copy of every
       // loaded node around just in case it's picked.
       const positionBuffer = mkVBuf(this._positions!);
+      buffers.push(positionBuffer);
       const colorBuffer = mkVBuf(this._colors!);
+      buffers.push(colorBuffer);
       const intensityBuffer = mkVBuf(this._intensities!);
+      buffers.push(intensityBuffer);
       const classificationBuffer = mkVBuf(this._classifications!);
+      buffers.push(classificationBuffer);
       const elevationBuffer = mkVBuf(this._elevations!);
+      buffers.push(elevationBuffer);
 
       va = new CesiumAny.VertexArray({
         context,
@@ -486,6 +527,7 @@ export class PointCloudPrimitive {
           ...this._sharedUniforms(style),
           u_colorMode: () => style.colorMode,
           u_intensityRange: () => style.intensityRange,
+          u_rgbScale: () => this._rgbScale(),
           u_opacity: () => style.opacity,
         },
       }) as DrawCommandLike;
@@ -494,10 +536,12 @@ export class PointCloudPrimitive {
       this._appliedOpaque = opaque;
       this._updateClipUniforms();
     } catch (err) {
-      try {
-        if (va) va.destroy();
-      } catch {
-        /* ignore */
+      for (const owner of va ? [va] : buffers) {
+        try {
+          owner.destroy();
+        } catch {
+          /* ignore */
+        }
       }
       try {
         if (sp) sp.destroy();

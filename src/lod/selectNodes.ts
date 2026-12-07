@@ -113,7 +113,7 @@ export interface SelectNodesOptions {
   /**
    * Returns (and, per the caller's discretion, caches) a node's bounding
    * sphere. Pulled out as a callback rather than raw ingredients
-   * (rootCenter/rootHalfSize/project/xyFactor) so a caller can memoize per
+   * (rootCenter/rootHalfSize/project/xyFactor/zFactor) so a caller can memoize per
    * key instead of recomputing a proj4 transform for every node on every
    * selection pass.
    */

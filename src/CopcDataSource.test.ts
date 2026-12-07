@@ -293,6 +293,53 @@ describe('CopcDataSource.load', () => {
     });
   });
 
+  it('lets an explicit proj without projDef take priority over WKT auto-detection', async () => {
+    mockCopc('PROJCS["Korea 2000 / Central Belt 2010", GARBAGE, ID["EPSG",5186]], UNIT["metre",1]');
+
+    const ds = await CopcDataSource.load('https://example.com/sample.copc.laz', fakeViewer, {
+      proj: 'EPSG:3857',
+    });
+
+    const opts = (ds as unknown as { _options: { proj: string; projDef: string | null } })._options;
+    expect(opts.proj).toBe('EPSG:3857');
+    // Filled from the local table, so the decode workers get it too.
+    expect(opts.projDef).toContain('+proj=merc');
+  });
+
+  it('keeps an explicit proj that only proj4 knows by name', async () => {
+    mockCopc('PROJCS["Korea 2000 / Central Belt 2010", GARBAGE, ID["EPSG",5186]], UNIT["metre",1]');
+
+    const ds = await CopcDataSource.load('https://example.com/sample.copc.laz', fakeViewer, {
+      proj: 'GOOGLE',
+    });
+
+    expect((ds as unknown as { _options: { proj: string; projDef: string | null } })._options).toMatchObject({
+      proj: 'GOOGLE',
+      projDef: null,
+    });
+  });
+
+  it('fills projDef from the local EPSG table for an explicit proj proj4 does not know', async () => {
+    mockCopc(undefined);
+
+    const ds = await CopcDataSource.load('https://example.com/sample.copc.laz', fakeViewer, {
+      proj: 'EPSG:5186',
+    });
+
+    expect((ds as unknown as { _options: { proj: string; projDef: string | null } })._options).toMatchObject({
+      proj: 'EPSG:5186',
+      projDef: '+proj=tmerc +lat_0=38 +lon_0=127 +k=1 +x_0=200000 +y_0=600000 +ellps=GRS80 +units=m +no_defs',
+    });
+  });
+
+  it('refuses an explicit proj that neither proj4 nor the local EPSG table knows', async () => {
+    mockCopc(undefined);
+
+    await expect(
+      CopcDataSource.load('https://example.com/sample.copc.laz', fakeViewer, { proj: 'EPSG:999999' }),
+    ).rejects.toThrow(/does not know the CRS "EPSG:999999".*Pass its `projDef`/);
+  });
+
   it('does not throw on destroy()', async () => {
     mockCopc(undefined);
     const ds = await CopcDataSource.load('https://example.com/sample.copc.laz', fakeViewer);
@@ -503,6 +550,7 @@ const renderData: NodeRenderData = {
   elevations: new Uint16Array([32768]),
   pointCount: 1,
   maxIntensity: 1000,
+  maxColor: 255,
 };
 
 describe('CopcDataSource update loop', () => {
@@ -1390,10 +1438,13 @@ describe('CopcDataSource update loop', () => {
 
     const prefetchFetches = () => rangeFetcherFetch.mock.calls.filter((call) => call[0] === 10).length;
 
-    it('by default, prefetches while a visible load is still downloading', async () => {
+    it('when off, prefetches while a visible load is still downloading', async () => {
       setUp();
       const { viewer, triggerUpdate } = makeFakeViewer();
-      await CopcDataSource.load('https://example.com/sample.copc.laz', viewer, { debounceMs: 0 });
+      await CopcDataSource.load('https://example.com/sample.copc.laz', viewer, {
+        debounceMs: 0,
+        prefetchIdleOnly: false,
+      });
 
       triggerUpdate();
       await vi.waitFor(() => expect(rangeFetcherFetch).toHaveBeenCalledTimes(2));
@@ -1401,13 +1452,10 @@ describe('CopcDataSource update loop', () => {
       expect(prefetchFetches()).toBe(1);
     });
 
-    it('holds prefetch back until the visible load finishes, then starts it without another pass', async () => {
+    it('by default, holds prefetch back until the visible load finishes, then starts it without another pass', async () => {
       const { release } = setUp();
       const { viewer, triggerUpdate, addPrimitive } = makeFakeViewer();
-      await CopcDataSource.load('https://example.com/sample.copc.laz', viewer, {
-        debounceMs: 0,
-        prefetchIdleOnly: true,
-      });
+      await CopcDataSource.load('https://example.com/sample.copc.laz', viewer, { debounceMs: 0 });
 
       triggerUpdate();
       await vi.waitFor(() => expect(rangeFetcherFetch).toHaveBeenCalledTimes(1));
@@ -1502,7 +1550,12 @@ describe('CopcDataSource update loop', () => {
       cpuBoundAfterFirstLoad();
       selectWithPrefetch(KEYS);
       const { viewer, triggerUpdate } = makeFakeViewer();
-      await CopcDataSource.load('https://example.com/sample.copc.laz', viewer, { debounceMs: 0 });
+      // prefetchIdleOnly (on by default) would hold the prefetch at offset 10
+      // behind the stuck decodes for its own reason.
+      await CopcDataSource.load('https://example.com/sample.copc.laz', viewer, {
+        debounceMs: 0,
+        prefetchIdleOnly: false,
+      });
 
       triggerUpdate();
       await vi.waitFor(() => expect(rangeFetcherFetch).toHaveBeenCalledTimes(4));
