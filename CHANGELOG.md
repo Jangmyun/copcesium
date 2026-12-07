@@ -64,6 +64,12 @@ All notable changes to this project are documented here. This project follows
 
 ### Fixed
 
+- **A node whose GPU upload failed stayed a hole until evicted.** The failed
+  node stayed in the cache, undrawn, and was never loaded again while the
+  view kept it selected. It now leaves the cache and is loaded again with the
+  same backoff as a failed fetch (1 s, doubling to 30 s, reset only once an
+  upload succeeds). Buffers made before the failure are freed instead of
+  leaked.
 - **Points culled or clipped by the near/far planes after a large `heightOffset`.**
   Cesium culls each node, and the Eye-Dome Lighting composite, by a bounding
   sphere, and LoD selection, the per-frame visibility pass and the pick

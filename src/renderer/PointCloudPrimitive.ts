@@ -209,6 +209,9 @@ export class PointCloudPrimitive {
   private _onGpuInit: ((startedAt: number, endedAt: number) => void) | null;
   private readonly _preUploadHidden: boolean;
   private readonly _gpuBudget: GpuInitBudget | null;
+  /** Told when `_initGpu()` throws, so the node can be loaded again later;
+   *  without it the failure is only logged and the node stays undrawn. */
+  private readonly _onGpuInitFailed: ((err: unknown) => void) | null;
   // Raw buffer handles retained past `_initGpu()` (unlike the CPU TypedArrays,
   // which are freed) so `readPointAttributes()` can read a single point's
   // worth of bytes back from the GPU on demand, without keeping a full CPU
@@ -230,7 +233,12 @@ export class PointCloudPrimitive {
     boundingSphere: Cesium.BoundingSphere,
     style: PointStyle,
     onGpuInit?: (startedAt: number, endedAt: number) => void,
-    gpu?: { preUploadHidden?: boolean; budget?: GpuInitBudget; edl?: EyeDomeLighting },
+    gpu?: {
+      preUploadHidden?: boolean;
+      budget?: GpuInitBudget;
+      edl?: EyeDomeLighting;
+      onGpuInitFailed?: (err: unknown) => void;
+    },
   ) {
     this._positions = renderData.positions;
     this._quantized = renderData.quantization !== undefined;
@@ -263,6 +271,7 @@ export class PointCloudPrimitive {
     this._onGpuInit = onGpuInit ?? null;
     this._preUploadHidden = gpu?.preUploadHidden ?? false;
     this._gpuBudget = gpu?.budget ?? null;
+    this._onGpuInitFailed = gpu?.onGpuInitFailed ?? null;
     this._positionBuffer = null;
     this._intensityBuffer = null;
     this._classificationBuffer = null;
@@ -290,11 +299,13 @@ export class PointCloudPrimitive {
         this._onGpuInit?.(startedAt, performance.now());
         this._onGpuInit = null;
       } catch (err) {
-        console.error(
-          '[PointCloudPrimitive] GPU initialization failed; excluding this node from rendering:',
-          err,
-        );
         this._destroyed = true;
+        if (this._onGpuInitFailed) this._onGpuInitFailed(err);
+        else
+          console.error(
+            '[PointCloudPrimitive] GPU initialization failed; excluding this node from rendering:',
+            err,
+          );
         return;
       }
     } else {
@@ -403,16 +414,23 @@ export class PointCloudPrimitive {
 
     let va: { destroy(): void } | null = null;
     let sp: { destroy(): void } | null = null;
+    // Until `va` owns them, a throw would leak the buffers made so far.
+    const buffers: { destroy(): void }[] = [];
     try {
       // Retained on `this` (not just local vars) for position/intensity/
       // classification — readPointAttributes() reads them back directly by
       // pointIndex on a pick hit, instead of keeping a full CPU copy of every
       // loaded node around just in case it's picked.
       const positionBuffer = mkVBuf(this._positions!);
+      buffers.push(positionBuffer);
       const colorBuffer = mkVBuf(this._colors!);
+      buffers.push(colorBuffer);
       const intensityBuffer = mkVBuf(this._intensities!);
+      buffers.push(intensityBuffer);
       const classificationBuffer = mkVBuf(this._classifications!);
+      buffers.push(classificationBuffer);
       const elevationBuffer = mkVBuf(this._elevations!);
+      buffers.push(elevationBuffer);
 
       va = new CesiumAny.VertexArray({
         context,
@@ -494,10 +512,12 @@ export class PointCloudPrimitive {
       this._appliedOpaque = opaque;
       this._updateClipUniforms();
     } catch (err) {
-      try {
-        if (va) va.destroy();
-      } catch {
-        /* ignore */
+      for (const owner of va ? [va] : buffers) {
+        try {
+          owner.destroy();
+        } catch {
+          /* ignore */
+        }
       }
       try {
         if (sp) sp.destroy();
