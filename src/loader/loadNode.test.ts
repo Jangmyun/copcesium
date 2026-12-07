@@ -25,6 +25,7 @@ const renderData: NodeRenderData = {
   elevations: new Uint16Array([0, 65535]),
   pointCount: 2,
   maxIntensity: 200,
+  maxColor: 255,
 };
 
 function makeStyle(pixelSize = 2): PointStyle {
@@ -39,6 +40,7 @@ function makeStyle(pixelSize = 2): PointStyle {
     classMask: buildClassMask(undefined),
     heightOffset: 0,
     opacity: 1,
+    maxColorSeen: -1,
     clip: createClipState(undefined, undefined, 'inside'),
   };
 }

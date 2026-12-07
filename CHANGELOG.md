@@ -51,6 +51,15 @@ All notable changes to this project are documented here. This project follows
 
 ### Changed
 
+- `prefetchIdleOnly` is now on by default: prefetch waits until every load
+  for the current view has finished. In controlled-network replays the
+  whole walk at 20 Mbps took 5-25% less time to show its visible nodes on
+  Autzen (two replays) and 18% less on SoFi, and gaps on the SoFi pan route
+  were 14-22% shorter at 20, 50 and 100 Mbps. The one case it lost was the
+  Millsite pan route at 50 Mbps: visible nodes 7.5% (50 ms, one measurement
+  step) later, within run-to-run spread; no other case was more than 1%
+  slower. Up to 5% more bytes are fetched. Pass `prefetchIdleOnly: false`
+  for the previous behaviour.
 - `adaptiveMergeGap` is now on by default. In controlled-network replays
   it matched the best fixed gap on every dataset and link, was up to 17%
   faster than contiguous-only merging (Millsite, 100 ms), and did not slow
@@ -64,6 +73,20 @@ All notable changes to this project are documented here. This project follows
 
 ### Fixed
 
+- **A node whose GPU upload failed stayed a hole until evicted.** The failed
+  node stayed in the cache, undrawn, and was never loaded again while the
+  view kept it selected. It now leaves the cache and is loaded again with the
+  same backoff as a failed fetch (1 s, doubling to 30 s, reset only once an
+  upload succeeds). Buffers made before the failure are freed instead of
+  leaked.
+- **Dark parts of 16-bit RGB files drawn up to 257x too bright.** Whether a
+  file's colour is 8- or 16-bit was guessed per node, from that node's
+  brightest channel, so a node whose colour all stayed at or below 255 in a
+  16-bit file was scaled as 8-bit. Nodes are now corrected in the shader once
+  any node shows the file is 16-bit, with no re-decode.
+- **Files with RGB fields that are all zero drawn black in `'rgb'` mode.**
+  These now get the classification palette, like files without RGB, until a
+  node with non-zero colour arrives.
 - **Points culled or clipped by the near/far planes after a large `heightOffset`.**
   Cesium culls each node, and the Eye-Dome Lighting composite, by a bounding
   sphere, and LoD selection, the per-frame visibility pass and the pick
@@ -169,6 +192,23 @@ All notable changes to this project are documented here. This project follows
 - **Decode workers kept a stale definition for a reused `proj` name.** Two
   data sources sharing a worker pool with the same `proj` but different
   `projDef`s both decoded with whichever was registered first.
+- **One 429 from a throttling CDN could drop a node or a hierarchy subtree for
+  the session.** 408 and 429 counted as settled 4xx answers, so a node gave up
+  for good and a hierarchy page was dropped with everything under it. Both are
+  now retried like a 5xx, and a `Retry-After` in seconds (capped at 30 s) is
+  waited out before the next attempt.
+- **A range past the end of the file was retried as if transient.** A `206`
+  whose body ended short of the range now fails the node at once. A
+  connection dropped mid-body is still retried.
+- **A stalled hierarchy page load hid its subtree for the session.** Page
+  requests had no timeout, so a connection that stopped sending kept the page
+  marked as loading and it was never asked for again. They now get the same
+  20 s idle timeout as node requests, ending as a retryable failure, and
+  `destroy()` aborts the ones in flight.
+- **A failed hierarchy page was not retried under `requestRenderMode` while
+  the camera stood still.** Nothing rendered the pass that would retry it. The
+  data source now requests a frame when the page's backoff ends, as it does
+  for failed nodes.
 
 ## [1.4.3] - 2026-11-16
 

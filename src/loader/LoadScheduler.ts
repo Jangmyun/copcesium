@@ -389,6 +389,7 @@ export class LoadScheduler {
 
       const boundingSphere = this._getSphere(key);
       this._style.growAutoIntensityRange(renderData.maxIntensity);
+      this._style.growColorRange(renderData.maxColor);
       // Timed from inside the primitive rather than around this call: the GPU
       // work happens on the first frame the node is drawn, because that is
       // when `frameState.context` exists. Wrapping the constructor measured
@@ -398,12 +399,24 @@ export class LoadScheduler {
         boundingSphere,
         this._style.style,
         (start, end) => {
-          if (!this._isDestroyed()) this._stages.record('upload', start, end);
+          if (this._isDestroyed()) return;
+          this._stages.record('upload', start, end);
+          // Cleared only once the node is on the GPU, so an upload that keeps
+          // failing backs off like a fetch that does.
+          this._failures.delete(key);
         },
         {
           preUploadHidden: this._o.preUploadHidden,
           budget: this._gpuBudget ?? undefined,
           edl: this._edl,
+          // Raised from inside Cesium's frame (the primitive's update()), so
+          // the node leaves the scene after it, not mid-iteration.
+          onGpuInitFailed: (err) =>
+            queueMicrotask(() => {
+              if (this._isDestroyed()) return;
+              if (this._cache.peek(key)?.primitive === primitive) this._cache.delete(key);
+              this._recordFailure(key, err);
+            }),
         },
       );
       if (this._isDestroyed()) {
@@ -415,7 +428,6 @@ export class LoadScheduler {
       primitive.show = this._isSelected(key);
       this._viewer.scene.primitives.add(primitive);
       this._cache.set(key, { key, primitive, pointCount: renderData.pointCount });
-      this._failures.delete(key);
       // Required under `requestRenderMode: true` for the new primitive to actually
       // appear; harmless (no-op) under continuous rendering otherwise.
       this._viewer.scene.requestRender();

@@ -131,6 +131,21 @@ describe('NodeCache', () => {
     expect(cache.get('a')).toBe(a);
   });
 
+  it('delete() hands the node to onEvict and frees its budget, without counting an eviction', () => {
+    const onEvict = vi.fn();
+    const cache = new NodeCache(10, onEvict);
+    const a = makeNode('a', 2);
+    cache.set('a', a);
+    expect(cache.estimatedBytes).toBeGreaterThan(0);
+    cache.delete('a');
+    cache.delete('missing');
+
+    expect(onEvict).toHaveBeenCalledExactlyOnceWith('a', a);
+    expect(cache.peek('a')).toBeUndefined();
+    expect(cache.estimatedBytes).toBe(0);
+    expect(cache.evictionCount).toBe(0);
+  });
+
   it('peek() returns a node without bumping its LRU recency', () => {
     const onEvict = vi.fn();
     const cache = new NodeCache(2, onEvict);

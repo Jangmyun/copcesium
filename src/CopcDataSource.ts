@@ -129,7 +129,7 @@ const DEFAULT_OPTIONS: Required<Omit<CopcDataSourceOptions, OpenEndedOption>> = 
   viewAxisBias: 2,
   prefetchFrustumFactor: 1.8,
   maxPrefetchNodes: 50,
-  prefetchIdleOnly: false,
+  prefetchIdleOnly: true,
   decodeBackpressure: false,
   strictCacheBudget: false,
   preUploadHidden: false,
@@ -273,6 +273,10 @@ export class CopcDataSource {
       () => {
         this._lodDirty = true;
         void this._updateLoD();
+      },
+      () => {
+        this._lodDirty = true;
+        this._viewer.scene.requestRender();
       },
     );
     this._rangeFetcher = new RangeFetcher(
@@ -963,6 +967,7 @@ export class CopcDataSource {
     this._removeMoveStartListener();
     clearTimeout(this._trailingFrame);
     this._rangeFetcher.destroy();
+    this._pager.destroy();
     if (this._ownsPool) this._workerPool.destroy();
     this._nodeCache.destroy();
     this._compressedBytes.clear();

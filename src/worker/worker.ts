@@ -295,6 +295,7 @@ export async function convertNode(payload: NodeConversionPayload): Promise<NodeR
     elevations,
     pointCount: n,
     maxIntensity,
+    maxColor: useRgb ? maxColor : -1,
   };
   if (!payload.quantizePositions) return { positions, ...rest };
   const { values, quantization } = quantizePositions(positions);
