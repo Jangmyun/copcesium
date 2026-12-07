@@ -122,7 +122,7 @@ describe('LoadScheduler eye-dome lighting', () => {
       workerPool: { run: () => decoded },
       nodeCache: { set: vi.fn() },
       stages: { record: () => {} },
-      style: { style: {}, growAutoIntensityRange: () => {} },
+      style: { style: {}, growAutoIntensityRange: () => {}, growColorRange: () => {} },
       edl,
       getSphere: () => ({}),
       isDestroyed: () => false,

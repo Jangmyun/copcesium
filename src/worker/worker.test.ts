@@ -189,6 +189,20 @@ describe('convertNode', () => {
     expect(result.colors[1]).toBe(0);
     expect(result.colors[2]).toBeCloseTo(128, -1);
     expect(result.colors[3]).toBe(255);
+    expect(result.maxColor).toBe(65535);
+  });
+
+  it('reports the highest raw RGB, or -1 without colour, for the shader to correct the guess', async () => {
+    loadPointDataView.mockResolvedValueOnce(
+      makeView({ X: [0, 0], Y: [0, 0], Z: [0, 0], Red: [12, 0], Green: [0, 200], Blue: [0, 0] }),
+    );
+    const dark = await convertNode(BASE_PAYLOAD);
+    // Every channel <= 255, so this node is baked as 8-bit.
+    expect([dark.colors[4], dark.colors[5], dark.colors[6]]).toEqual([0, 200, 0]);
+    expect(dark.maxColor).toBe(200);
+
+    loadPointDataView.mockResolvedValueOnce(makeView({ X: [0], Y: [0], Z: [0], Classification: [2] }));
+    expect((await convertNode(BASE_PAYLOAD)).maxColor).toBe(-1);
   });
 
   it('falls back to a classification color when RGB is absent', async () => {

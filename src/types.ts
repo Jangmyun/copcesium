@@ -48,7 +48,9 @@ export type { FetchWaste };
  *
  * `'rgb'` uses the file's own colour, falling back per point to the
  * classification palette and then to flat grey when the file carries no
- * Red/Green/Blue — this is the historical (and default) behaviour.
+ * Red/Green/Blue — this is the historical (and default) behaviour. A file
+ * whose Red/Green/Blue are all zero in every node loaded so far counts as
+ * carrying none and gets the classification palette.
  * `'classification'` applies the palette unconditionally, so it works on a
  * file that *does* have RGB too.
  */
@@ -360,6 +362,13 @@ export interface NodeRenderData {
   pointCount: number;
   /** Highest raw `Intensity` in this node; feeds the auto `intensityRange`. */
   maxIntensity: number;
+  /**
+   * Highest raw Red/Green/Blue in this node, or -1 when the file has no
+   * colour dimensions. `colors` are scaled by this node's own 8- vs 16-bit
+   * guess; the shader corrects that once the whole dataset is known (see
+   * `PointStyle.maxColorSeen`).
+   */
+  maxColor: number;
 }
 
 /** Latency distribution for one stage of the per-node load pipeline. */
