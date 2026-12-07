@@ -30,7 +30,12 @@ export async function createNodePrimitive(
   boundingSphere: Cesium.BoundingSphere,
   style: PointStyle,
   onGpuInit?: (startedAt: number, endedAt: number) => void,
-  gpu?: { preUploadHidden?: boolean; budget?: GpuInitBudget; edl?: EyeDomeLighting },
+  gpu?: {
+    preUploadHidden?: boolean;
+    budget?: GpuInitBudget;
+    edl?: EyeDomeLighting;
+    onGpuInitFailed?: (err: unknown) => void;
+  },
 ): Promise<PointCloudPrimitive> {
   return new PointCloudPrimitive(renderData, boundingSphere, style, onGpuInit, gpu);
 }

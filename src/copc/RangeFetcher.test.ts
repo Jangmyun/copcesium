@@ -710,6 +710,33 @@ describe('RangeFetcher', () => {
       await vi.runAllTimersAsync();
 
       await rejection;
+      // A body that ended cleanly but short is the server's settled answer (a
+      // range past the end of the file): retrying asks for the same thing.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await expect(request).rejects.toMatchObject({ name: 'TruncatedResponseError' });
+    });
+
+    it('retries a connection dropped mid-body', async () => {
+      useFakeBackoff();
+      const source = makeSourceBytes(10);
+      const dropped = {
+        status: 206,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(source.slice(0, 4));
+            controller.error(new TypeError('network error'));
+          },
+        }),
+      };
+      const fetchMock = vi.fn().mockResolvedValueOnce(dropped).mockResolvedValueOnce(fakeResponse(source));
+      vi.stubGlobal('fetch', fetchMock);
+      const fetcher = new RangeFetcher('https://example.com/file.copc.laz');
+
+      const request = fetcher.fetch(0, 10);
+      await vi.runAllTimersAsync();
+
+      expect(Array.from(await request)).toEqual(Array.from(source));
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -729,6 +756,44 @@ describe('RangeFetcher', () => {
 
       expect(Array.from(await request)).toEqual(Array.from(source));
       expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries a 429 rather than treating it as a settled 4xx', async () => {
+      useFakeBackoff();
+      const source = makeSourceBytes(10);
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(statusResponse(429))
+        .mockResolvedValueOnce(fakeResponse(source));
+      vi.stubGlobal('fetch', fetchMock);
+      const fetcher = new RangeFetcher('https://example.com/file.copc.laz');
+
+      const request = fetcher.fetch(0, 10);
+      await vi.runAllTimersAsync();
+
+      expect(Array.from(await request)).toEqual(Array.from(source));
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("waits at least a 429's Retry-After before the next attempt", async () => {
+      useFakeBackoff();
+      const source = makeSourceBytes(10);
+      const throttled = {
+        status: 429,
+        headers: { get: (name: string) => (name === 'Retry-After' ? '3' : null) },
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+      const fetchMock = vi.fn().mockResolvedValueOnce(throttled).mockResolvedValueOnce(fakeResponse(source));
+      vi.stubGlobal('fetch', fetchMock);
+      const fetcher = new RangeFetcher('https://example.com/file.copc.laz');
+
+      const request = fetcher.fetch(0, 10);
+      // Well past the 250 ms backoff, short of the 3 s the server asked for.
+      await vi.advanceTimersByTimeAsync(2900);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(Array.from(await request)).toEqual(Array.from(source));
     });
 
     it('gives up after 3 attempts on a persistent 5xx', async () => {
