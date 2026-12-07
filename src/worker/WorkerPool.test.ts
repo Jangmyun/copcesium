@@ -165,15 +165,48 @@ describe('WorkerPool', () => {
     await expect(second).resolves.toBe('b-done');
   });
 
-  it('rejects a task that times out while still waiting in the queue, without dispatching it', async () => {
+  it('starts the timeout when a task reaches a worker, not while it waits in the queue', async () => {
+    vi.useFakeTimers();
+    try {
+      const { factory, fakeWorkers } = makeFactory();
+      const pool = new WorkerPool(factory, 1);
+
+      void pool.run('a'); // occupies the only worker
+      let settled = false;
+      const queued = pool.run('b', [], 10);
+      queued.then(
+        () => (settled = true),
+        () => (settled = true),
+      );
+
+      // Far longer than b's timeout, all of it spent queued behind 'a'.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(settled).toBe(false);
+      expect(fakeWorkers[0].received).toEqual([{ id: 0, payload: 'a' }]);
+
+      fakeWorkers[0].reply({ result: 'a-done' }); // 'b' reaches the worker now
+      expect(fakeWorkers[0].received).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(9);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(queued).rejects.toThrow(/timed out waiting for a worker response/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('marks an error the worker reported as its own, unlike a crash', async () => {
     const { factory, fakeWorkers } = makeFactory();
     const pool = new WorkerPool(factory, 1);
 
-    void pool.run('a'); // occupies the only worker
-    const queued = pool.run('b', [], 10);
+    const reported = pool.run('a');
+    fakeWorkers[0].reply({ error: { name: 'Error', message: 'corrupt chunk' } });
+    await expect(reported).rejects.toMatchObject({ fromWorker: true, message: 'corrupt chunk' });
 
-    await expect(queued).rejects.toThrow(/timed out/);
-    expect(fakeWorkers[0].received).toEqual([{ id: 0, payload: 'a' }]); // 'b' never reached a worker
+    const crashed = pool.run('b');
+    fakeWorkers[0].fail('script crashed');
+    const err = await crashed.catch((e: unknown) => e);
+    expect((err as { fromWorker?: boolean }).fromWorker).toBeUndefined();
   });
 
   it('ignores a late response for a task that already timed out', async () => {

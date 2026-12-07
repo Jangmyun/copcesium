@@ -61,6 +61,26 @@ All notable changes to this project are documented here. This project follows
   and `maxPoints`. A small clip box now gets the detail the whole view used
   to spend the budget on. The test is conservative: a node that straddles a
   boundary is kept. (#228)
+- **`load()` checks every option before it fetches anything.** The checks
+  the live setters make now also run on `load()`'s options, before the
+  hierarchy is read or a worker is spawned, and throw the same `RangeError`.
+  Newly rejected: `concurrency` that is not a positive integer or `'auto'`
+  (`0` left the data source with no workers, so nothing ever loaded;
+  ignored, and not checked, with an external pool), and a non-finite or
+  non-positive `sseThreshold` or `pixelSize`. `undefined` still means the
+  default.
+- Setting `sseThreshold` no longer runs a LoD pass on the spot; like the clip
+  setters, it marks the selection stale and requests a frame, and the next
+  throttled pass (at most `debounceMs` later) applies it. A slider bound to
+  it no longer runs one full pass per input event.
+- A node whose decode fails in the worker (a corrupt chunk) is no longer
+  retried; it is given up on like a settled 4xx. Worker timeouts, crashed
+  workers, allocation failures (`RangeError`) and a failed laz-perf init are
+  still retried with backoff, and a worker whose laz-perf init failed now
+  tries it again on its next task instead of failing every later decode.
+- The 30 s decode timeout now counts from when a task reaches a worker, not
+  from when it was queued, so a long decode backlog no longer times out
+  healthy tasks before they run.
 
 ### Fixed
 
@@ -137,6 +157,22 @@ All notable changes to this project are documented here. This project follows
   `RangeError` for NaN or Infinity (and the last two for values ≤ 0)
   instead of blanking the cloud with no error.
 - `PointSizeMode` is exported from the package entry point.
+- **`load()` left a worker pool running when an option was invalid.** The
+  pool was spawned before the options it was built with were checked, and a
+  `RangeError` from the constructor (e.g. `eyeDomeLightingRadius: 0`) left
+  its workers alive. Options are now checked first, and a pool `load()`
+  created itself is destroyed if construction or the initial camera framing
+  still throws. A pool passed in is never touched.
+- **`destroy()` left decode tasks queued in a shared `WorkerPool`.** They
+  ran for nobody and held the pool's workers; they are now cancelled.
+- **`destroy()` after `viewer.destroy()` threw and stopped half-way.**
+  Removing primitives from the destroyed scene raised a `DeveloperError`, and
+  the EDL and picking resources were never released. Nodes are now destroyed
+  directly when the viewer is gone, and every teardown step runs even if an
+  earlier one throws.
+- With `maxCompressedCacheBytes` at its default `0`, every fetched chunk was
+  still copied into the compressed-bytes cache and dropped; it is no longer
+  copied.
 - **Setting `intensityRange = undefined` after loading saturated the
   intensity colouring.** Returning to the automatic range restarted it at
   `[0, 1]` and only widened it for nodes decoded afterwards, so nodes already

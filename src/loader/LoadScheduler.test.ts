@@ -327,6 +327,66 @@ describe('LoadScheduler failed and cancelled loads', () => {
     expect(requestRender).not.toHaveBeenCalled();
   });
 
+  function makeDecodeFailing(error: Error) {
+    const fetch = vi.fn(() => Object.assign(Promise.resolve(new Uint8Array(1)), { cancel: vi.fn() }));
+    const run = vi.fn(() =>
+      Object.assign(Promise.reject(error), { cancel: vi.fn(), setPriority: vi.fn() }),
+    );
+    const scheduler = new LoadScheduler({
+      options: {
+        decodeBackpressure: false,
+        prefetchIdleOnly: false,
+        proj: 'EPSG:4326',
+        projDef: null,
+        geoidOffset: 0,
+        zFactor: 1,
+      },
+      viewer: { scene: { requestRender: vi.fn() } },
+      copc: { header: { min: [0, 0, 0], max: [0, 0, 1] } },
+      nodes: { k: { pointCount: 1, pointDataOffset: 0, pointDataLength: 1 } },
+      rangeFetcher: { fetch },
+      workerPool: { concurrency: 5, backlog: 0, run },
+      nodeCache: { peek: () => undefined },
+      stages: { record: () => {} },
+      isDestroyed: () => false,
+      isSelected: () => true,
+    } as unknown as LoadSchedulerDeps);
+    return { scheduler, run };
+  }
+
+  it('gives up for good when the decoder itself throws on the node', async () => {
+    // How WorkerPool rejects with an error the worker reported (a corrupt chunk).
+    const corrupt = Object.assign(new Error('Invalid chunk'), { fromWorker: true });
+    const { scheduler } = makeDecodeFailing(corrupt);
+    await scheduler.load('k');
+    vi.advanceTimersByTime(120_000);
+    expect(scheduler.isHeldBack('k')).toBe(true);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('Giving up on node "k"'),
+      corrupt,
+    );
+  });
+
+  it('retries a worker-reported init or allocation failure', async () => {
+    for (const name of ['WorkerInitError', 'RangeError']) {
+      const err = Object.assign(new Error('transient'), { name, fromWorker: true });
+      const { scheduler } = makeDecodeFailing(err);
+      await scheduler.load('k');
+      expect(scheduler.isHeldBack('k'), name).toBe(true);
+      vi.advanceTimersByTime(1000);
+      expect(scheduler.isHeldBack('k'), name).toBe(false);
+    }
+  });
+
+  it('retries a decode that timed out or lost its worker', async () => {
+    const timeout = new Error('WorkerPool: task timed out waiting for a worker response');
+    const { scheduler } = makeDecodeFailing(timeout);
+    await scheduler.load('k');
+    expect(scheduler.isHeldBack('k')).toBe(true);
+    vi.advanceTimersByTime(1000);
+    expect(scheduler.isHeldBack('k')).toBe(false);
+  });
+
   it('keeps a held-back node out of prefetch', async () => {
     const { scheduler, fetch } = makeFailing(new Error('network'));
     await scheduler.load('k');
@@ -341,5 +401,53 @@ describe('LoadScheduler failed and cancelled loads', () => {
     await scheduler.load('k');
     expect(requestRender).toHaveBeenCalledTimes(1);
     expect(scheduler.isHeldBack('k')).toBe(false);
+  });
+});
+
+describe('LoadScheduler.destroy', () => {
+  it('cancels every load in flight, fetching or decoding', async () => {
+    const fetchCancel = vi.fn();
+    const decodeCancel = vi.fn();
+    const fetch = vi.fn((begin: number) =>
+      begin === 0
+        ? Object.assign(Promise.resolve(new Uint8Array(1)), { cancel: vi.fn() })
+        : Object.assign(new Promise<Uint8Array>(() => {}), { cancel: fetchCancel }),
+    );
+    const run = vi.fn(() =>
+      Object.assign(new Promise(() => {}), { cancel: decodeCancel, setPriority: vi.fn() }),
+    );
+    let destroyed = false;
+    const scheduler = new LoadScheduler({
+      options: {
+        decodeBackpressure: false,
+        prefetchIdleOnly: false,
+        proj: 'EPSG:4326',
+        projDef: null,
+        geoidOffset: 0,
+        zFactor: 1,
+      },
+      viewer: { scene: { requestRender: vi.fn() } },
+      copc: { header: { min: [0, 0, 0], max: [0, 0, 1] } },
+      nodes: {
+        decoding: { pointCount: 1, pointDataOffset: 0, pointDataLength: 1 },
+        fetching: { pointCount: 1, pointDataOffset: 1, pointDataLength: 1 },
+      },
+      rangeFetcher: { fetch },
+      // Shared with other data sources, so nobody else cancels its queue.
+      workerPool: { concurrency: 5, backlog: 0, run },
+      nodeCache: { peek: () => undefined },
+      stages: { record: () => {} },
+      isDestroyed: () => destroyed,
+      isSelected: () => true,
+    } as unknown as LoadSchedulerDeps);
+
+    void scheduler.load('decoding');
+    void scheduler.load('fetching');
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+
+    destroyed = true;
+    scheduler.destroy();
+    expect(decodeCancel).toHaveBeenCalledTimes(1);
+    expect(fetchCancel).toHaveBeenCalledTimes(1);
   });
 });

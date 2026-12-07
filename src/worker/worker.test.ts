@@ -280,6 +280,22 @@ describe('convertNode', () => {
     await convertNode(BASE_PAYLOAD);
     expect(lazPerfCreate.mock.calls.length).toBe(callsSoFar);
   });
+
+  it('reports a failed laz-perf init as WorkerInitError and retries it on the next task', async () => {
+    // A fresh module instance, so its cached LazPerf promise starts empty.
+    vi.resetModules();
+    const fresh = await import('./worker');
+    loadPointDataView.mockResolvedValue(makeView({ X: [0], Y: [0], Z: [0] }));
+    lazPerfCreate.mockClear();
+    lazPerfCreate.mockRejectedValueOnce(new Error('wasm instantiate failed'));
+
+    await expect(fresh.convertNode(BASE_PAYLOAD)).rejects.toMatchObject({
+      name: 'WorkerInitError',
+      message: expect.stringContaining('wasm instantiate failed'),
+    });
+    await expect(fresh.convertNode(BASE_PAYLOAD)).resolves.toBeDefined();
+    expect(lazPerfCreate).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('convertNode (buffer getter)', () => {
