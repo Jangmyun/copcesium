@@ -140,8 +140,15 @@ const CLASSES: [number, string][] = [
 ];
 
 let currentDs: CopcDataSource | null = null;
+// Bumped on every load() call. CopcDataSource.load() awaits the header and the
+// autoFrame camera flight, so a second dataset can be picked before the first
+// load resolves; a load that finds the generation has moved on destroys what it
+// just built (otherwise it would stream forever, unreferenced) and leaves the
+// UI to the newer load.
+let loadGeneration = 0;
 
 async function load(url: string, options: CopcDataSourceOptions = {}): Promise<void> {
+  const generation = ++loadGeneration;
   if (currentDs) {
     currentDs.destroy();
     currentDs = null;
@@ -153,7 +160,7 @@ async function load(url: string, options: CopcDataSourceOptions = {}): Promise<v
   reloadBtn.disabled = true;
 
   try {
-    currentDs = await CopcDataSource.load(url, viewer, {
+    const ds = await CopcDataSource.load(url, viewer, {
       ...options,
       pixelSize: parseFloat(pixelSizeSlider.value),
       sseThreshold: parseFloat(sseThresholdSlider.value),
@@ -161,16 +168,24 @@ async function load(url: string, options: CopcDataSourceOptions = {}): Promise<v
       opacity: parseFloat(opacitySlider.value),
       classificationFilter: readClassFilter(),
     });
+    if (generation !== loadGeneration) {
+      ds.destroy();
+      return;
+    }
     // heightOffset is a live property only — it isn't part of
     // CopcDataSourceOptions, so it's applied after load rather than passed in.
-    currentDs.heightOffset = parseFloat(heightOffsetSlider.value);
+    ds.heightOffset = parseFloat(heightOffsetSlider.value);
+    currentDs = ds;
     statusEl.textContent = 'Loaded';
   } catch (err) {
+    if (generation !== loadGeneration) return;
     statusEl.textContent = '';
     errorEl.textContent = err instanceof Error ? err.message : String(err);
   } finally {
-    loadBtn.disabled = false;
-    reloadBtn.disabled = !currentDs;
+    if (generation === loadGeneration) {
+      loadBtn.disabled = false;
+      reloadBtn.disabled = !currentDs;
+    }
   }
 }
 

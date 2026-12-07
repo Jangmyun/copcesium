@@ -940,6 +940,10 @@ export class CopcDataSource {
    * what's actually on screen. `nodeKey`/`pointIndex` on the result are only
    * meaningful while that node stays cached — see `PickedPoint`'s own doc
    * comment.
+   *
+   * In 3D scene mode a point hidden behind terrain, 3D Tiles or other scene
+   * geometry is not returned: the hit is checked against `scene.pickPosition`
+   * at its pixel, which costs one extra depth readback per hit.
    */
   pickPoint(windowPosition: Cesium.Cartesian2, tolerancePixels = 4): PickedPoint | undefined {
     if (this._destroyed) return undefined;

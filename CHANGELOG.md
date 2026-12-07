@@ -142,6 +142,32 @@ All notable changes to this project are documented here. This project follows
   `[0, 1]` and only widened it for nodes decoded afterwards, so nodes already
   on screen stayed white until a brighter one arrived. The automatic range now
   restarts from the brightest intensity loaded so far.
+- **`pickPoint()` returned points hidden behind terrain or 3D Tiles.** The
+  pick pass draws only the point cloud, so anything else in front of a point
+  never took part in it. The hit is now checked against the scene depth at
+  its pixel (`scene.pickPosition()`, where depth picking is supported, in 3D
+  mode) and `undefined` is returned when other geometry sits in front of it.
+  Points within 1 m or 0.5% of their distance of the scene depth still count
+  as visible. A click more than `tolerancePixels` outside the canvas no
+  longer reads back the nearest edge pixel.
+- **`pickPoint()` in 2D and Columbus view could draw with a stale
+  projection.** Outside 3D mode the pick pass skipped loading a frustum, so
+  it kept whatever the last draw left, such as the narrow frustum of a
+  `scene.pick()` just before. It now loads the camera's own frustum.
+
+### Examples
+
+- **Picking another dataset while one was still loading left the first one
+  streaming.** Both loads finished, the later one replaced the reference, and
+  the earlier data source kept fetching with nothing pointing at it; its
+  status or error text could also overwrite the newer load's. All four
+  viewers now number their loads and destroy a load's result when a newer
+  load, or an unmount, has superseded it. In the resium example this also
+  covers React StrictMode's double mount.
+- The resium example keeps side effects out of `setState` updaters, stops the
+  page scrolling under the height-offset control's wheel handler (React's
+  `onWheel` is passive, so `preventDefault()` did nothing), and requests the
+  Ion satellite imagery only when it is selected, instead of at startup.
 
 ## [1.4.3] - 2026-11-16
 

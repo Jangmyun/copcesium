@@ -1926,13 +1926,16 @@ describe('CopcDataSource.pickPoint', () => {
     expect(tightened.far).toBeCloseTo(5000 + sphere.radius, 3);
   });
 
-  it('leaves the frustum alone outside 3D scene mode', async () => {
-    const { ds, calls, updateFrustum } = await setupPick({ distance: 5000, mode: Cesium.SceneMode.SCENE2D });
+  it('reloads the camera frustum untightened outside 3D scene mode', async () => {
+    const { ds, frustum, calls, updateFrustum } = await setupPick({ distance: 5000, mode: Cesium.SceneMode.SCENE2D });
 
     ds.pickPoint(new Cesium.Cartesian2(50, 50));
 
-    expect(updateFrustum).not.toHaveBeenCalled();
-    expect(calls).toEqual(['updateCamera', 'draw']);
+    // A preceding scene.pick() may have left a narrow off-center frustum in the
+    // uniforms, so the camera's own frustum is loaded back before drawing.
+    expect(updateFrustum).toHaveBeenCalledTimes(1);
+    expect(updateFrustum.mock.calls[0]![0]).toBe(frustum);
+    expect(calls).toEqual(['updateCamera', 'updateFrustum', 'draw']);
   });
 
   it('returns undefined after destroy(), without touching FeatureDetection', async () => {

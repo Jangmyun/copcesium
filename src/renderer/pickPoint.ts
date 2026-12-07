@@ -44,6 +44,15 @@ interface PickFrustum {
 }
 /** Floor for the pick pass's tightened near plane — see `pickPoint()`. */
 const MIN_PICK_NEAR = 1;
+/**
+ * How far in front of a picked point the scene's own depth may sit before the
+ * point counts as hidden — see `isOccluded()`. Relative to the point's
+ * distance from the camera (depth-buffer precision falls off with distance),
+ * with an absolute floor, so a visible point is never rejected against its
+ * own depth in the last rendered frame.
+ */
+const OCCLUSION_TOLERANCE_RELATIVE = 0.005;
+const OCCLUSION_TOLERANCE_MIN = 1;
 /** `Scene.context` (the renderer `Context`) has no public type declaration either. */
 interface CesiumSceneInternal {
   context: unknown;
@@ -118,10 +127,13 @@ export class PointPicker {
     // Window/drawing-buffer Y grows downward from the top; GL readback Y grows upward from the bottom.
     const glY = Math.round(height - drawingBufferPos.y);
 
-    const rectX = Cesium.Math.clamp(glX - tolerancePixels, 0, width - 1);
-    const rectY = Cesium.Math.clamp(glY - tolerancePixels, 0, height - 1);
-    const rectRight = Cesium.Math.clamp(glX + tolerancePixels, 0, width - 1);
-    const rectTop = Cesium.Math.clamp(glY + tolerancePixels, 0, height - 1);
+    // Clipped to the drawing buffer one side at a time (not clamped into it),
+    // so a click farther than `tolerancePixels` outside the canvas yields an
+    // empty rect instead of reading back the nearest edge pixel.
+    const rectX = Math.max(glX - tolerancePixels, 0);
+    const rectY = Math.max(glY - tolerancePixels, 0);
+    const rectRight = Math.min(glX + tolerancePixels, width - 1);
+    const rectTop = Math.min(glY + tolerancePixels, height - 1);
     const rectW = rectRight - rectX + 1;
     const rectH = rectTop - rectY + 1;
     if (rectW <= 0 || rectH <= 0) return undefined;
@@ -131,7 +143,8 @@ export class PointPicker {
     // Among every hit in the tolerance window, the one closest to the exact
     // click wins — each pixel already reflects the GPU depth test's own
     // nearest-to-camera winner, so no depth comparison is needed here.
-    let best: { pointIndex: number; nodeSlot: number; distSq: number } | undefined;
+    let best:
+      { pointIndex: number; nodeSlot: number; distSq: number; x: number; y: number } | undefined;
     for (let row = 0; row < rectH; row++) {
       for (let col = 0; col < rectW; col++) {
         const decoded = decodePickColor(pixels, (row * rectW + col) * 4);
@@ -139,7 +152,9 @@ export class PointPicker {
         const dx = rectX + col - glX;
         const dy = rectY + row - glY;
         const distSq = dx * dx + dy * dy;
-        if (!best || distSq < best.distSq) best = { ...decoded, distSq };
+        if (!best || distSq < best.distSq) {
+          best = { ...decoded, distSq, x: rectX + col, y: rectY + row };
+        }
       }
     }
     if (!best) return undefined;
@@ -149,6 +164,13 @@ export class PointPicker {
     if (!nodeKey || !node) return undefined;
 
     const attrs = node.primitive.readPointAttributes(best.pointIndex, context);
+    // The pick pass draws only point-cloud commands into its own depth buffer,
+    // so terrain, 3D Tiles or other primitives in front of the point never
+    // take part in it — check the hit against the scene's rendered depth.
+    // Done last: scene.pickPosition() re-syncs the shared uniforms to the
+    // full camera, which must not happen between tightenPickFrustum() and
+    // the draws above.
+    if (isOccluded(scene, best.x, best.y, attrs.position)) return undefined;
     return {
       nodeKey,
       pointIndex: best.pointIndex,
@@ -165,6 +187,49 @@ export class PointPicker {
 }
 
 /**
+ * Whether something the scene last rendered (terrain, 3D Tiles, other
+ * primitives) sits in front of `position`, judged at GL pixel `glX`/`glY`
+ * (bottom-left origin, drawing-buffer space) through `scene.pickPosition()`.
+ * That reads the depth captured during the last frame's render — no new pick
+ * pass unless `scene.pickTranslucentDepth` is on — which includes the point
+ * cloud's own opaque points, so a visible point compares equal to itself and
+ * passes. A pixel with no depth (sky), a scene without depth picking, or a
+ * non-3D scene mode (where world distances don't match what's drawn) counts
+ * as not occluded, i.e. picking behaves as it did before this check.
+ */
+export function isOccluded(
+  scene: Cesium.Scene,
+  glX: number,
+  glY: number,
+  position: Cesium.Cartesian3,
+): boolean {
+  if (scene.mode !== Cesium.SceneMode.SCENE3D) return false;
+  if (!scene.pickPositionSupported || !scene.useDepthPicking) return false;
+  // pickPosition() takes window (CSS-pixel, top-left origin) coordinates and
+  // scales them by drawingBuffer/client size — invert that, aiming at the
+  // pixel's centre so the round trip lands back on the same pixel.
+  const canvas = scene.canvas;
+  const xScale = canvas.clientWidth > 0 ? scene.drawingBufferWidth / canvas.clientWidth : 1;
+  const yScale = canvas.clientHeight > 0 ? scene.drawingBufferHeight / canvas.clientHeight : 1;
+  const windowPos = new Cesium.Cartesian2(
+    (glX + 0.5) / xScale,
+    (scene.drawingBufferHeight - glY - 0.5) / yScale,
+  );
+  let scenePos: Cesium.Cartesian3 | undefined;
+  try {
+    scenePos = scene.pickPosition(windowPos);
+  } catch {
+    return false; // e.g. no depth texture support despite pickPositionSupported
+  }
+  if (!scenePos) return false;
+  const camPos = scene.camera.positionWC;
+  const hitDist = Cesium.Cartesian3.distance(camPos, position);
+  const sceneDist = Cesium.Cartesian3.distance(camPos, scenePos);
+  const tolerance = Math.max(OCCLUSION_TOLERANCE_MIN, hitDist * OCCLUSION_TOLERANCE_RELATIVE);
+  return sceneDist < hitDist - tolerance;
+}
+
+/**
  * Narrows the pick pass's near/far to the depth range the drawn nodes
  * actually span. The camera's own frustum runs 0.1 m–1e10 m, which leaves
  * even a 24-bit pick depth buffer unable to order points kilometres away —
@@ -172,18 +237,24 @@ export class PointPicker {
  * one. Depth is measured along the view direction (not Euclidean distance)
  * so off-axis points near the screen edge are never clipped. `getSphere`
  * returns spheres where the points are drawn, `heightOffset` included.
- * Leaves the uniforms untouched in a non-3D scene mode or for a frustum
- * without plain near/far.
+ * In a non-3D scene mode, or for a frustum without plain near/far, it loads
+ * the camera's own frustum unchanged instead — the uniforms may still hold
+ * the narrow off-center frustum of an earlier `scene.pick()`.
  */
-function tightenPickFrustum(
+export function tightenPickFrustum(
   scene: Cesium.Scene,
   context: CesiumContextDrawable,
   keys: string[],
   getSphere: (key: string) => Cesium.BoundingSphere,
 ): void {
-  if (scene.mode !== Cesium.SceneMode.SCENE3D) return;
   const original = scene.camera.frustum as unknown as Partial<PickFrustum>;
-  if (typeof original.near !== 'number' || typeof original.far !== 'number' || typeof original.clone !== 'function') {
+  if (
+    scene.mode !== Cesium.SceneMode.SCENE3D ||
+    typeof original.near !== 'number' ||
+    typeof original.far !== 'number' ||
+    typeof original.clone !== 'function'
+  ) {
+    context.uniformState.updateFrustum(original as PickFrustum);
     return;
   }
   const camPos = scene.camera.positionWC;

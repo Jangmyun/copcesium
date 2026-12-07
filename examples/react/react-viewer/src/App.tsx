@@ -28,6 +28,13 @@ export default function App() {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<Cesium.Viewer | null>(null);
   const dsRef = useRef<CopcDataSource | null>(null);
+  // Bumped on every load() and on unmount. CopcDataSource.load() awaits the
+  // header and the autoFrame camera flight, so another dataset can be picked —
+  // or the component unmounted (StrictMode's dev-mode double mount does exactly
+  // that) — before it resolves; a load that finds the generation has moved on
+  // destroys what it just built (otherwise it would stream forever,
+  // unreferenced) and leaves state to the newer load.
+  const loadGenerationRef = useRef(0);
 
   const [datasetIndex, setDatasetIndex] = useState(0);
   const [url, setUrl] = useState(SAMPLE_DATASETS[0].url);
@@ -53,6 +60,7 @@ export default function App() {
     async (loadUrl: string, options: CopcDataSourceOptions = {}) => {
       const viewer = viewerRef.current;
       if (!viewer) return;
+      const generation = ++loadGenerationRef.current;
 
       dsRef.current?.destroy();
       dsRef.current = null;
@@ -70,10 +78,7 @@ export default function App() {
           opacity,
           classificationFilter,
         });
-        // The viewer (and this component) may have unmounted while the
-        // await above was in flight — React StrictMode's dev-mode
-        // mount/unmount/remount cycle exercises exactly this race.
-        if (viewer.isDestroyed()) {
+        if (generation !== loadGenerationRef.current) {
           ds.destroy();
           return;
         }
@@ -84,10 +89,11 @@ export default function App() {
         dsRef.current = ds;
         setStatus('Loaded');
       } catch (err) {
+        if (generation !== loadGenerationRef.current) return;
         setStatus('');
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        setLoading(false);
+        if (generation === loadGenerationRef.current) setLoading(false);
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -114,6 +120,8 @@ export default function App() {
     void load(SAMPLE_DATASETS[0].url, SAMPLE_DATASETS[0].options);
 
     return () => {
+      // Marks any load still in flight as stale, so it destroys its result.
+      loadGenerationRef.current++;
       dsRef.current?.destroy();
       dsRef.current = null;
       viewer.destroy();
