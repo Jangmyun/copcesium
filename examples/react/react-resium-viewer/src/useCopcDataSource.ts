@@ -26,6 +26,13 @@ export interface CopcStats {
 // state so a stats panel can re-render.
 export function useCopcDataSource(viewer: Cesium.Viewer | undefined) {
   const dataSourceRef = useRef<CopcDataSource | null>(null);
+  // Bumped on every load() and on unmount. CopcDataSource.load() awaits the
+  // header and the autoFrame camera flight, so another dataset can be picked —
+  // or the component unmounted (StrictMode's dev-mode double mount does exactly
+  // that) — before it resolves; a load that finds the generation has moved on
+  // destroys what it just built (otherwise it would stream forever,
+  // unreferenced) and leaves state to the newer load.
+  const loadGenerationRef = useRef(0);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -34,6 +41,7 @@ export function useCopcDataSource(viewer: Cesium.Viewer | undefined) {
   const load = useCallback(
     async (url: string, options: CopcDataSourceOptions = {}) => {
       if (!viewer) return;
+      const generation = ++loadGenerationRef.current;
 
       dataSourceRef.current?.destroy();
       dataSourceRef.current = null;
@@ -44,20 +52,18 @@ export function useCopcDataSource(viewer: Cesium.Viewer | undefined) {
 
       try {
         const ds = await CopcDataSource.load(url, viewer, options);
-        // The viewer (and this component) may have unmounted while the
-        // await above was in flight — React StrictMode's dev-mode
-        // mount/unmount/remount cycle exercises exactly this race.
-        if (viewer.isDestroyed()) {
+        if (generation !== loadGenerationRef.current) {
           ds.destroy();
           return;
         }
         dataSourceRef.current = ds;
         setStatus('Loaded');
       } catch (err) {
+        if (generation !== loadGenerationRef.current) return;
         setStatus('');
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        setLoading(false);
+        if (generation === loadGenerationRef.current) setLoading(false);
       }
     },
     [viewer],
@@ -65,6 +71,8 @@ export function useCopcDataSource(viewer: Cesium.Viewer | undefined) {
 
   useEffect(() => {
     return () => {
+      // Marks any load still in flight as stale, so it destroys its result.
+      loadGenerationRef.current++;
       dataSourceRef.current?.destroy();
       dataSourceRef.current = null;
     };

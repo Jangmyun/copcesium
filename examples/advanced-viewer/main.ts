@@ -634,12 +634,19 @@ function stopStatsPolling(): void {
 }
 
 // ── Load ─────────────────────────────────────────────────────
+// Bumped on every loadCopc() call. CopcDataSource.load() awaits the header and
+// the autoFrame camera flight, so another preset can be picked before the first
+// load resolves; a load that finds the generation has moved on destroys what it
+// just built (otherwise it would stream forever, unreferenced) and leaves the
+// UI to the newer load.
+let loadGeneration = 0;
 async function loadCopc(
   url: string,
   options: CopcDataSourceOptions,
   label?: string,
 ): Promise<void> {
   if (!url.trim()) return;
+  const generation = ++loadGeneration;
 
   if (currentDs) {
     stopStatsPolling();
@@ -687,6 +694,10 @@ async function loadCopc(
             .filter(([, on]) => on)
             .map(([code]) => Number(code)),
     });
+    if (generation !== loadGeneration) {
+      ds.destroy();
+      return;
+    }
 
     // heightOffset is a live property only — it isn't part of
     // CopcDataSourceOptions, so it's applied after load rather than passed in.
@@ -711,6 +722,7 @@ async function loadCopc(
     infoStatus.textContent = '';
     startStatsPolling(resolvedLabel, epsg);
   } catch (err) {
+    if (generation !== loadGeneration) return;
     setChipState('idle', 'Load failed');
     infoStatus.textContent = '';
     const message = err instanceof Error ? err.message : String(err);
@@ -718,8 +730,10 @@ async function loadCopc(
     errorBanner.classList.add('show');
     console.error(err);
   } finally {
-    loadBtn.disabled = false;
-    reloadBtn.disabled = !currentDs;
+    if (generation === loadGeneration) {
+      loadBtn.disabled = false;
+      reloadBtn.disabled = !currentDs;
+    }
   }
 }
 

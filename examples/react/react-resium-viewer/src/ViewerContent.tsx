@@ -20,7 +20,7 @@
 // `maxDepth`/`nodeCount`/`cacheSize`, `zoomTo()`). The prototype's per-node
 // progress readout and per-dataset CRS override sliders relied on an older
 // library API this version doesn't have, so they aren't reproduced here.
-import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { useCesium } from 'resium';
 import type { ColorMode } from 'copcesium';
 import { CLASS_COLORS, CLASSES, SAMPLE_DATASETS } from './datasets';
@@ -229,11 +229,19 @@ export default function ViewerContent({
   // making a negative number impossible to type.
   const [heightOffset, setHeightOffset] = useState(0);
   const [heightOffsetText, setHeightOffsetText] = useState('0');
+  // Mirrors `heightOffset` for adjustHeightOffset(), which the hold-to-repeat
+  // interval and the native wheel listener call from closures created on an
+  // earlier render — reading state there would step from a stale value.
+  const heightOffsetRef = useRef(0);
+  const heightOffsetGroupRef = useRef<HTMLDivElement>(null);
 
-  const initialLoadTriggered = useRef(false);
+  // No "already loaded once" ref guard here: useCopcDataSource's unmount
+  // cleanup marks an in-flight load stale (and that load then destroys its
+  // result), so under StrictMode's dev-mode mount/unmount/remount this effect
+  // must run again on the remount to start the load that actually sticks.
+  // `load` only changes with `viewer`, so this does not re-run otherwise.
   useEffect(() => {
-    if (!viewer || initialLoadTriggered.current) return;
-    initialLoadTriggered.current = true;
+    if (!viewer) return;
     const dataset = SAMPLE_DATASETS[0];
     void load(dataset.url, { ...dataset.options, pixelSize, opacity, sseThreshold, colorMode });
     // Only the initial load reads the current slider/select state; every
@@ -255,6 +263,7 @@ export default function ViewerContent({
     setDatasetIndex(index);
     setUrl(dataset.url);
     setProj(dataset.options.proj ?? 'EPSG:4326');
+    heightOffsetRef.current = 0;
     setHeightOffset(0);
     setHeightOffsetText('0');
     void load(dataset.url, {
@@ -270,6 +279,7 @@ export default function ViewerContent({
   function handleLoadClick() {
     setDatasetIndex(null);
     setProj('EPSG:4326');
+    heightOffsetRef.current = 0;
     setHeightOffset(0);
     setHeightOffsetText('0');
     void load(url.trim(), {
@@ -304,14 +314,14 @@ export default function ViewerContent({
     if (dataSourceRef.current) dataSourceRef.current.colorMode = mode;
   }
 
+  // Side effects stay out of setState updaters: React may call an updater
+  // more than once (StrictMode does, deliberately), so it must stay pure.
   function handleClassToggle(code: number) {
-    setCheckedClasses((prev) => {
-      const next = new Set(prev);
-      if (next.has(code)) next.delete(code);
-      else next.add(code);
-      if (dataSourceRef.current) dataSourceRef.current.classificationFilter = readClassFilter(next);
-      return next;
-    });
+    const next = new Set(checkedClasses);
+    if (next.has(code)) next.delete(code);
+    else next.add(code);
+    setCheckedClasses(next);
+    if (dataSourceRef.current) dataSourceRef.current.classificationFilter = readClassFilter(next);
   }
 
   function handleAllClassesToggle() {
@@ -322,14 +332,16 @@ export default function ViewerContent({
     }
   }
 
-  function adjustHeightOffset(delta: number) {
-    setHeightOffset((prev) => {
-      const next = Math.round((prev + delta) * 10) / 10;
+  const adjustHeightOffset = useCallback(
+    (delta: number) => {
+      const next = Math.round((heightOffsetRef.current + delta) * 10) / 10;
+      heightOffsetRef.current = next;
+      setHeightOffset(next);
       setHeightOffsetText(String(next));
       if (dataSourceRef.current) dataSourceRef.current.heightOffset = next;
-      return next;
-    });
-  }
+    },
+    [dataSourceRef],
+  );
 
   function handleHeightOffsetInputChange(e: React.ChangeEvent<HTMLInputElement>) {
     // Always mirror exactly what was typed — including intermediate states
@@ -339,6 +351,7 @@ export default function ViewerContent({
     setHeightOffsetText(text);
     const value = Number(text);
     if (text.trim() !== '' && Number.isFinite(value)) {
+      heightOffsetRef.current = value;
       setHeightOffset(value);
       if (dataSourceRef.current) dataSourceRef.current.heightOffset = value;
     }
@@ -350,12 +363,21 @@ export default function ViewerContent({
     setHeightOffsetText(String(heightOffset));
   }
 
-  function handleHeightOffsetWheel(e: React.WheelEvent<HTMLDivElement>) {
-    e.preventDefault();
-    // A bigger step than the +/- buttons' 0.5 m — one-at-a-time clicking is
-    // for precision, scrolling is for covering a wide gap quickly.
-    adjustHeightOffset(e.deltaY < 0 ? 2 : -2);
-  }
+  // A native, non-passive listener: React attaches `onWheel` as a passive
+  // listener, where preventDefault() is ignored, so scrolling over the control
+  // would also scroll the page (or step the number input) underneath.
+  useEffect(() => {
+    const el = heightOffsetGroupRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      // A bigger step than the +/- buttons' 0.5 m — one-at-a-time clicking is
+      // for precision, scrolling is for covering a wide gap quickly.
+      adjustHeightOffset(e.deltaY < 0 ? 2 : -2);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [adjustHeightOffset]);
 
   // Holding a +/- button repeats its 0.5 m step instead of requiring a click
   // per 0.5 m. `holdTimeout` delays the first repeat so a normal click (whose
@@ -826,9 +848,9 @@ export default function ViewerContent({
           {theme === 'dark' ? SUN_ICON : MOON_ICON}
         </button>
         <div
+          ref={heightOffsetGroupRef}
           className="heightOffsetGroup"
           title="Manual height offset (m) — corrects a point cloud/globe elevation mismatch. Scroll, type, or use the +/- buttons."
-          onWheel={handleHeightOffsetWheel}
         >
           <button
             className="vpZoomBtn"

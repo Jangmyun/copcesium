@@ -39,12 +39,17 @@ export default function App() {
 
   // Same reasoning as terrainProvider above: fall back instead of leaving an
   // unhandled rejection when Ion Satellite imagery is picked without a token.
+  // Requested only when Satellite is actually selected, so the default OSM
+  // setup makes no Ion request at all (a tokenless one would just fail).
   const satelliteImageryProvider = useMemo(
     () =>
-      Cesium.IonImageryProvider.fromAssetId(2).catch(
-        () => new Cesium.OpenStreetMapImageryProvider({ url: 'https://tile.openstreetmap.org/' }),
-      ),
-    [],
+      imagery === 'satellite'
+        ? Cesium.IonImageryProvider.fromAssetId(2).catch(
+            () =>
+              new Cesium.OpenStreetMapImageryProvider({ url: 'https://tile.openstreetmap.org/' }),
+          )
+        : undefined,
+    [imagery],
   );
 
   return (
@@ -65,7 +70,7 @@ export default function App() {
       {/* `imageryProvider` isn't reactive on its own (resium treats it as a
           readonly Cesium constructor prop) — keying by selection forces a
           clean remount instead of a stale layer lingering underneath. */}
-      {imagery === 'satellite' && (
+      {satelliteImageryProvider && (
         <ImageryLayer key="satellite" imageryProvider={satelliteImageryProvider} />
       )}
       {imagery === 'osm' && (
