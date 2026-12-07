@@ -1389,10 +1389,13 @@ describe('CopcDataSource update loop', () => {
 
     const prefetchFetches = () => rangeFetcherFetch.mock.calls.filter((call) => call[0] === 10).length;
 
-    it('by default, prefetches while a visible load is still downloading', async () => {
+    it('when off, prefetches while a visible load is still downloading', async () => {
       setUp();
       const { viewer, triggerUpdate } = makeFakeViewer();
-      await CopcDataSource.load('https://example.com/sample.copc.laz', viewer, { debounceMs: 0 });
+      await CopcDataSource.load('https://example.com/sample.copc.laz', viewer, {
+        debounceMs: 0,
+        prefetchIdleOnly: false,
+      });
 
       triggerUpdate();
       await vi.waitFor(() => expect(rangeFetcherFetch).toHaveBeenCalledTimes(2));
@@ -1400,13 +1403,10 @@ describe('CopcDataSource update loop', () => {
       expect(prefetchFetches()).toBe(1);
     });
 
-    it('holds prefetch back until the visible load finishes, then starts it without another pass', async () => {
+    it('by default, holds prefetch back until the visible load finishes, then starts it without another pass', async () => {
       const { release } = setUp();
       const { viewer, triggerUpdate, addPrimitive } = makeFakeViewer();
-      await CopcDataSource.load('https://example.com/sample.copc.laz', viewer, {
-        debounceMs: 0,
-        prefetchIdleOnly: true,
-      });
+      await CopcDataSource.load('https://example.com/sample.copc.laz', viewer, { debounceMs: 0 });
 
       triggerUpdate();
       await vi.waitFor(() => expect(rangeFetcherFetch).toHaveBeenCalledTimes(1));
@@ -1501,7 +1501,12 @@ describe('CopcDataSource update loop', () => {
       cpuBoundAfterFirstLoad();
       selectWithPrefetch(KEYS);
       const { viewer, triggerUpdate } = makeFakeViewer();
-      await CopcDataSource.load('https://example.com/sample.copc.laz', viewer, { debounceMs: 0 });
+      // prefetchIdleOnly (on by default) would hold the prefetch at offset 10
+      // behind the stuck decodes for its own reason.
+      await CopcDataSource.load('https://example.com/sample.copc.laz', viewer, {
+        debounceMs: 0,
+        prefetchIdleOnly: false,
+      });
 
       triggerUpdate();
       await vi.waitFor(() => expect(rangeFetcherFetch).toHaveBeenCalledTimes(4));
