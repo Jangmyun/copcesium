@@ -17,8 +17,15 @@
  * the same way.
  */
 import { NetworkEstimator, OverlapClock } from './NetworkEstimator';
-import { fetchPartial, httpStatusError } from './rangeRequest';
-import { backoffMs, isRetryable, MAX_NODE_ATTEMPTS, NODE_RETRY_BASE_MS } from './retryPolicy';
+import { DEFAULT_IDLE_TIMEOUT_MS, httpStatusError, readRange } from './rangeRequest';
+import {
+  backoffMs,
+  isRetryable,
+  MAX_NODE_ATTEMPTS,
+  NODE_RETRY_BASE_MS,
+  retryAfterMs,
+  TRUNCATED_RESPONSE_ERROR,
+} from './retryPolicy';
 import type { TransferCounter } from './TransferCounter';
 
 /**
@@ -140,19 +147,9 @@ const DEFAULT_MAX_CONCURRENT = 6;
 const DEFAULT_MAX_ADAPTIVE_GAP = 256 * 1024;
 const DEFAULT_ADAPTIVE_MAX_GROUP_BYTES = 4 * 1024 * 1024;
 
-// How long one attempt may go without the server sending anything — the
-// response headers, or the next chunk of the body — before it is abandoned
-// and retried. Measured from the last progress, not from the start, so a
-// large group arriving slowly but steadily is never cut off; only a stalled
-// connection is, which would otherwise hold one of `maxConcurrent` slots
-// indefinitely.
-const DEFAULT_IDLE_TIMEOUT_MS = 20_000;
-
-function timeoutError(ms: number): Error {
-  const err = new Error(`RangeFetcher: no data from the server for ${ms} ms`);
-  err.name = 'TimeoutError';
-  return err;
-}
+// How long one attempt may go without the server sending anything before it
+// is abandoned and retried: `DEFAULT_IDLE_TIMEOUT_MS` in `rangeRequest.ts`,
+// shared with hierarchy page loads.
 
 /**
  * Batches concurrent byte-range requests for one COPC file into fewer HTTP
@@ -484,7 +481,9 @@ export class RangeFetcher {
         if (signal.aborted) this.counter?.recordAborted(begin, end, afterHeaders);
         else this.counter?.recordFailed(begin, end);
         if (attempt >= MAX_NODE_ATTEMPTS || signal.aborted || !isRetryable(err)) throw err;
-        await delay(backoffMs(NODE_RETRY_BASE_MS, attempt), signal);
+        // A 429/503's `Retry-After` is a floor: retrying sooner only earns
+        // another throttle.
+        await delay(Math.max(backoffMs(NODE_RETRY_BASE_MS, attempt), retryAfterMs(err)), signal);
         // Cancelled while backing off — don't resurrect work nobody wants.
         if (signal.aborted) throw abortError('RangeFetcher: request cancelled while waiting to retry');
       }
@@ -492,12 +491,12 @@ export class RangeFetcher {
   }
 
   /**
-   * One attempt at a group's Range Request. It runs on its own controller,
-   * which follows `signal` (the caller's cancellation) and also fires when
-   * the server sends nothing for `idleTimeoutMs`. A stall then surfaces as a
-   * retryable `TimeoutError`, not as the `AbortError` that tells
-   * `_fetchRange()` the caller gave up. `onHeaders` runs once the response
-   * headers arrive, so an abort can be told apart as before or after them.
+   * One attempt at a group's Range Request, via `readRange()`: it follows
+   * `signal` and also gives up when the server sends nothing for
+   * `idleTimeoutMs`, as a retryable `TimeoutError` rather than the
+   * `AbortError` that tells `_fetchRange()` the caller gave up. `onHeaders`
+   * runs once the response headers arrive, so an abort can be told apart as
+   * before or after them.
    */
   private async _attempt(
     begin: number,
@@ -505,77 +504,31 @@ export class RangeFetcher {
     signal: AbortSignal,
     onHeaders: () => void,
   ): Promise<Uint8Array> {
-    const controller = new AbortController();
-    const follow = () => controller.abort();
-    if (signal.aborted) controller.abort();
-    else signal.addEventListener('abort', follow, { once: true });
-    let timedOut = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const touch = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-      }, this.idleTimeoutMs);
-    };
-    try {
-      touch();
-      const response = await fetchPartial(
-        this.url,
-        begin,
-        end,
-        (status) => httpError(status, begin, end).message,
-        controller.signal,
-        () => {
-          onHeaders();
-          touch();
-        },
+    // Strictly 206, not merely `ok`: a 200 means the server ignored the
+    // Range header and sent the whole file, and those bytes would then be
+    // sliced at range-relative offsets — silently handing the decoder data
+    // from the wrong part of the file instead of failing (#117). That body
+    // can be the whole multi-GB file, so `fetchPartial` releases it rather
+    // than leave the stream open until it is garbage-collected.
+    const { bytes } = await readRange(this.url, begin, end, {
+      describe: (status) => httpError(status, begin, end).message,
+      label: 'RangeFetcher',
+      idleTimeoutMs: this.idleTimeoutMs,
+      signal,
+      onHeaders,
+    });
+    // A short body would otherwise reach the decoder as a truncated chunk.
+    // A longer one is harmless: members are sliced from its start. The body
+    // ended cleanly, so the server meant it (a range past the end of the
+    // file): not retryable, unlike a connection dropped mid-body, which fails
+    // the read itself.
+    if (bytes.length < end - begin) {
+      const err = new Error(
+        `RangeFetcher: expected ${end - begin} bytes for bytes=${begin}-${end - 1}, received ${bytes.length}`,
       );
-      // Strictly 206, not merely `ok`: a 200 means the server ignored the
-      // Range header and sent the whole file, and those bytes would then be
-      // sliced at range-relative offsets — silently handing the decoder data
-      // from the wrong part of the file instead of failing (#117). That body
-      // can be the whole multi-GB file, so release it rather than leave the
-      // stream open until it is garbage-collected.
-      const bytes = await readBody(response, touch);
-      // A short body would otherwise reach the decoder as a truncated chunk.
-      // A longer one is harmless: members are sliced from its start.
-      if (bytes.length < end - begin) {
-        throw new Error(
-          `RangeFetcher: expected ${end - begin} bytes for bytes=${begin}-${end - 1}, received ${bytes.length}`,
-        );
-      }
-      return bytes;
-    } catch (err) {
-      if (timedOut) throw timeoutError(this.idleTimeoutMs);
+      err.name = TRUNCATED_RESPONSE_ERROR;
       throw err;
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', follow);
     }
+    return bytes;
   }
-}
-
-/** Reads a response body chunk by chunk, calling `onProgress` for each, so
- *  the idle timer measures silence rather than total download time. */
-async function readBody(response: Response, onProgress: () => void): Promise<Uint8Array> {
-  const reader = response.body?.getReader();
-  if (!reader) return new Uint8Array(await response.arrayBuffer());
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    onProgress();
-    chunks.push(value);
-    length += value.length;
-  }
-  if (chunks.length === 1) return chunks[0]!;
-  const bytes = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return bytes;
 }

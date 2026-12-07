@@ -16,9 +16,9 @@ import type { GpuInitBudget } from '../renderer/GpuInitBudget';
 /**
  * Turns a node's render-ready buffers into a GPU `PointCloudPrimitive`.
  *
- * A thin wrapper, kept `async` for a uniform call signature even though it
- * does no awaiting itself — `CopcDataSource._loadNode` already resolves
- * `renderData` from `WorkerPool` before calling this.
+ * A thin wrapper around the constructor. It is `async` but awaits nothing:
+ * `LoadScheduler.load` has already resolved `renderData` from `WorkerPool`
+ * before calling this, and the primitive is returned as soon as it is built.
  *
  * `onGpuInit` fires once, on the first frame this node is actually drawn,
  * with the span the GPU buffer/shader creation took. Nothing here can time
@@ -30,7 +30,12 @@ export async function createNodePrimitive(
   boundingSphere: Cesium.BoundingSphere,
   style: PointStyle,
   onGpuInit?: (startedAt: number, endedAt: number) => void,
-  gpu?: { preUploadHidden?: boolean; budget?: GpuInitBudget; edl?: EyeDomeLighting },
+  gpu?: {
+    preUploadHidden?: boolean;
+    budget?: GpuInitBudget;
+    edl?: EyeDomeLighting;
+    onGpuInitFailed?: (err: unknown) => void;
+  },
 ): Promise<PointCloudPrimitive> {
   return new PointCloudPrimitive(renderData, boundingSphere, style, onGpuInit, gpu);
 }

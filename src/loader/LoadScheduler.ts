@@ -23,7 +23,7 @@ import type { CopcDataSourceOptions, NodeRenderData } from '../types';
 import { StageTimer } from '../util/StageTimer';
 import type { StyleController } from '../renderer/StyleController';
 import type { EyeDomeLighting } from '../renderer/EyeDomeLighting';
-import type { WorkerPool } from '../worker/WorkerPool';
+import type { WorkerPool, WorkerReportedError } from '../worker/WorkerPool';
 import type { NodeConversionPayload } from '../worker/messages';
 import { createNodePrimitive } from './loadNode';
 import { GpuInitBudget } from '../renderer/GpuInitBudget';
@@ -44,6 +44,20 @@ const PREFETCH_DECODE_PRIORITY = -1;
 // wobbles from pass to pass, and a half-downloaded node is worth keeping if
 // the camera swings back within a few frames.
 const PREFETCH_CANCEL_GRACE_MS = 300;
+
+/** Worker-reported errors that say nothing about the node's bytes: laz-perf
+ *  failing to initialise (the worker retries init on its next task) and a
+ *  `RangeError`, which is how a failed buffer allocation surfaces. */
+const TRANSIENT_WORKER_ERRORS = new Set(['WorkerInitError', 'RangeError']);
+
+/** The decoder itself threw on this node's bytes (a corrupt chunk, say), which
+ *  a retry would only repeat. A timeout or a crashed worker is the pool's own
+ *  error, and the names in `TRANSIENT_WORKER_ERRORS` are the worker's
+ *  environment rather than the data; all of those stay retryable. */
+function isDecodeError(err: unknown): err is WorkerReportedError {
+  const e = err as Partial<WorkerReportedError> | null;
+  return e?.fromWorker === true && !TRANSIENT_WORKER_ERRORS.has(e.name ?? '');
+}
 
 function nodeRetryDelayMs(failures: number): number {
   return Math.min(backoffMs(NODE_LOAD_RETRY_BASE_MS, failures), NODE_LOAD_RETRY_MAX_MS);
@@ -161,6 +175,18 @@ export class LoadScheduler {
 
   get deferredCount(): number {
     return this._deferredLoads.length;
+  }
+
+  /**
+   * Cancels every load still in flight, fetch or decode. A pool shared with
+   * other data sources outlives this one, so tasks still queued in it would
+   * otherwise run (and hold its workers) for nobody.
+   */
+  destroy(): void {
+    for (const key of [...this._cancels.keys()]) this._cancels.get(key)?.();
+    this._deferredLoads = [];
+    this._prefetchCandidates = new Set();
+    this._wantedKeys = new Set();
   }
 
   isPending(key: string): boolean {
@@ -299,8 +325,8 @@ export class LoadScheduler {
 
   /**
    * A failed load holds the node back from later passes, with the delay
-   * doubling per failure in a row (`isHeldBack`); a settled 4xx holds it back
-   * for good. When the delay runs out, a frame is requested so a pass picks it
+   * doubling per failure in a row (`isHeldBack`); a settled 4xx or an error
+   * the decoder raised on the node's bytes holds it back for good. When the delay runs out, a frame is requested so a pass picks it
    * up even under `requestRenderMode`. Logged on the first failure and on
    * giving up, not on every retry.
    */
@@ -308,7 +334,7 @@ export class LoadScheduler {
     const now = performance.now();
     const last = this._failures.get(key);
     const count = last && now - last.at < FAILURE_RESET_MS ? last.count + 1 : 1;
-    const permanent = !isRetryable(err);
+    const permanent = !isRetryable(err) || isDecodeError(err);
     this._failures.set(key, { count, at: now, permanent });
     if (permanent) {
       console.error(`[CopcDataSource] Giving up on node "${key}":`, err);
@@ -389,6 +415,7 @@ export class LoadScheduler {
 
       const boundingSphere = this._getSphere(key);
       this._style.growAutoIntensityRange(renderData.maxIntensity);
+      this._style.growColorRange(renderData.maxColor);
       // Timed from inside the primitive rather than around this call: the GPU
       // work happens on the first frame the node is drawn, because that is
       // when `frameState.context` exists. Wrapping the constructor measured
@@ -398,12 +425,24 @@ export class LoadScheduler {
         boundingSphere,
         this._style.style,
         (start, end) => {
-          if (!this._isDestroyed()) this._stages.record('upload', start, end);
+          if (this._isDestroyed()) return;
+          this._stages.record('upload', start, end);
+          // Cleared only once the node is on the GPU, so an upload that keeps
+          // failing backs off like a fetch that does.
+          this._failures.delete(key);
         },
         {
           preUploadHidden: this._o.preUploadHidden,
           budget: this._gpuBudget ?? undefined,
           edl: this._edl,
+          // Raised from inside Cesium's frame (the primitive's update()), so
+          // the node leaves the scene after it, not mid-iteration.
+          onGpuInitFailed: (err) =>
+            queueMicrotask(() => {
+              if (this._isDestroyed()) return;
+              if (this._cache.peek(key)?.primitive === primitive) this._cache.delete(key);
+              this._recordFailure(key, err);
+            }),
         },
       );
       if (this._isDestroyed()) {
@@ -415,7 +454,6 @@ export class LoadScheduler {
       primitive.show = this._isSelected(key);
       this._viewer.scene.primitives.add(primitive);
       this._cache.set(key, { key, primitive, pointCount: renderData.pointCount });
-      this._failures.delete(key);
       // Required under `requestRenderMode: true` for the new primitive to actually
       // appear; harmless (no-op) under continuous rendering otherwise.
       this._viewer.scene.requestRender();

@@ -14,14 +14,13 @@ import type { CrsDetectionResult } from '../types';
 const HORIZONTAL_KEYWORDS = ['PROJCS[', 'GEOGCS[', 'PROJCRS[', 'GEOGCRS['];
 
 /**
- * Extracts the inner PROJCS/GEOGCS block from a
- * COMPD_CS["...", PROJCS[...], VERT_CS[...]] string via bracket counting.
- * Returns the input unchanged for any other format.
+ * The horizontal CRS block of a compound WKT — WKT1
+ * `COMPD_CS["...", PROJCS[...], VERT_CS[...]]` or WKT2
+ * `COMPOUNDCRS["...", PROJCRS[...], VERTCRS[...]]` — found by bracket
+ * counting. Returns the input unchanged for any other WKT.
  */
 function extractInnerCrs(wkt: string): string {
-  const upper = wkt.trim().toUpperCase();
-  if (!upper.startsWith('COMPD_CS')) return wkt;
-  return extractBlock(wkt, HORIZONTAL_KEYWORDS) ?? wkt;
+  return compoundParts(wkt).horizontal ?? wkt;
 }
 
 /**
@@ -111,6 +110,23 @@ function extractEpsgCode(wkt: string): string | null {
 const PJD_NODATUM = 5;
 const WGS84_A = 6378137;
 
+/**
+ * Why a geographic CRS read as WGS84 longitude/latitude would be misplaced:
+ * its ellipsoid is not WGS84/GRS80 (Tokyo, NAD27, Korean 1985: hundreds of
+ * meters off) or its WKT gives a non-zero TOWGS84. Null when it is fine.
+ */
+function nonWgs84Datum(wkt: string): string | null {
+  const ellipsoid = /\b(?:SPHEROID|ELLIPSOID)\s*\[\s*"([^"]*)"\s*,\s*([\d.]+(?:[eE][+-]?\d+)?)/i.exec(wkt);
+  if (ellipsoid && Math.abs(parseFloat(ellipsoid[2]) - WGS84_A) > 0.5) {
+    return `its ellipsoid is ${ellipsoid[1]}, not WGS84/GRS80`;
+  }
+  const towgs84 = /\bTOWGS84\s*\[([^\]]*)\]/i.exec(wkt);
+  if (towgs84 && towgs84[1].split(',').some((v) => parseFloat(v) !== 0)) {
+    return 'its datum has a non-zero TOWGS84 shift';
+  }
+  return null;
+}
+
 /** True for a proj4 definition string that carries a non-zero datum shift. */
 function hasDatumShift(def: string): boolean {
   const m = /\+towgs84=([^\s]+)/.exec(def);
@@ -142,16 +158,32 @@ export function detectCrs(wkt: string | undefined, url: string): CrsDetectionRes
 
   const crsWkt = extractInnerCrs(trimmed);
   const crsUpper = crsWkt.toUpperCase();
-
-  if (/^GEOG(?:CS|CRS)\b/.test(crsUpper) || /^GEOGRAPHICCRS\b/.test(crsUpper) || /^GEODCRS\b/.test(crsUpper)) {
-    return { proj: 'EPSG:4326', projDef: null, zFactor: 1.0, xyFactor: 111320 };
-  }
-
   // Horizontal and vertical units can differ (UTM metres over NAVD88 feet), so
   // each factor is read from its own CRS block, not from the compound whole.
   const parts = compoundParts(trimmed);
+  const verticalFactor = parts.vertical ? extractLinearUnit(parts.vertical) : null;
+
+  if (/^GEOG(?:CS|CRS)\b/.test(crsUpper) || /^GEOGRAPHICCRS\b/.test(crsUpper) || /^GEODCRS\b/.test(crsUpper)) {
+    // Degrees say nothing about heights: a compound's vertical CRS may still
+    // be in feet (NAVD88 height (ftUS)).
+    const result: CrsDetectionResult = {
+      proj: 'EPSG:4326',
+      projDef: null,
+      zFactor: verticalFactor ?? 1.0,
+      xyFactor: 111320,
+    };
+    const datumIssue = nonWgs84Datum(crsWkt);
+    if (datumIssue) {
+      result.warning =
+        `The geographic CRS is read as WGS84 longitude/latitude, but ${datumIssue}, ` +
+        'and no datum shift is applied; positions may be off by up to several hundred meters. ' +
+        'Pass `proj` and `projDef` (with +towgs84=...) to correct it.';
+    }
+    return result;
+  }
+
   const xyFactor = extractLinearUnit(parts.horizontal ?? crsWkt) ?? 1.0;
-  const zFactor = (parts.vertical ? extractLinearUnit(parts.vertical) : null) ?? xyFactor;
+  const zFactor = verticalFactor ?? xyFactor;
   const proj = `CRS:${url.replace(/\W+/g, '_')}`;
 
   let parsed = false;

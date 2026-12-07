@@ -17,6 +17,7 @@ import type { Copc } from 'copc';
 import type { CopcDataSourceOptions } from '../types';
 import type { ProjectToCartesian } from '../lod/boundingVolume';
 import { detectCrs } from './detectCrs';
+import { lookupEpsg } from './projections';
 import { createProjector } from './project';
 
 /** The option fields this step reads and, where the file knows better, fills in. */
@@ -45,9 +46,12 @@ export function resolveCrs(
   // zFactor/xyFactor (e.g. a compound CRS with foot-based vertical units).
   // proj/projDef and zFactor/xyFactor are therefore applied independently,
   // each only when the user did not explicitly set that particular field.
+  // An explicit `proj` overrides detection even without a `projDef`: it may
+  // name a CRS proj4 already knows (EPSG:3857) or one in the local table.
+  const explicitCrs = options.proj !== undefined || !!resolved.projDef;
   const detected = detectCrs(copc.wkt, url);
   if (detected) {
-    if (!resolved.projDef) {
+    if (!explicitCrs) {
       resolved.proj = detected.proj;
       resolved.projDef = detected.projDef;
     }
@@ -55,7 +59,20 @@ export function resolveCrs(
     // already carries the (indistinguishable) default of 1.
     if (options.zFactor === undefined) resolved.zFactor = detected.zFactor;
     if (options.xyFactor === undefined) resolved.xyFactor = detected.xyFactor;
-    if (detected.warning && !options.projDef) console.warn(`[CopcDataSource] ${url}: ${detected.warning}`);
+    if (detected.warning && !explicitCrs) console.warn(`[CopcDataSource] ${url}: ${detected.warning}`);
+  }
+  // The table goes first even for a name proj4 knows here: the decode
+  // workers only learn a CRS from `projDef`, not from this thread's proj4.
+  if (!resolved.projDef && resolved.proj !== 'EPSG:4326') {
+    const code = /^EPSG:(\d+)$/i.exec(resolved.proj)?.[1];
+    const tableDef = code ? lookupEpsg(code) : null;
+    if (tableDef) resolved.projDef = tableDef;
+    else if (!proj4.defs(resolved.proj)) {
+      throw new Error(
+        `[CopcDataSource] ${url}: proj4 does not know the CRS "${resolved.proj}" and it is not in the ` +
+          'built-in EPSG table. Pass its `projDef`.',
+      );
+    }
   }
   // Without a CRS the coordinates are read as degrees. For projected data
   // (meters or feet) that puts every point off the globe or in the wrong

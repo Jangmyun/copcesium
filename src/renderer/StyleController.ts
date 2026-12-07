@@ -95,6 +95,7 @@ export class StyleController {
       classMask: buildClassMask(options.classificationFilter),
       heightOffset: 0,
       opacity: validateOpacity(options.opacity),
+      maxColorSeen: -1,
       clip: createClipState(options.clipPlanes, options.clipBoxes, options.clipMode),
     };
     this._autoIntensityRange = options.intensityRange === undefined;
@@ -110,6 +111,11 @@ export class StyleController {
     if (!this._autoIntensityRange) return;
     if (maxIntensity <= this.style.intensityRange.y) return;
     this.style.intensityRange.y = maxIntensity;
+  }
+
+  /** Records a decoded node's highest raw RGB (see `PointStyle.maxColorSeen`). */
+  growColorRange(maxColor: number): void {
+    if (maxColor > this.style.maxColorSeen) this.style.maxColorSeen = maxColor;
   }
 
   get pixelSize(): number {

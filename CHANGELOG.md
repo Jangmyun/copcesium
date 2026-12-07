@@ -51,6 +51,15 @@ All notable changes to this project are documented here. This project follows
 
 ### Changed
 
+- `prefetchIdleOnly` is now on by default: prefetch waits until every load
+  for the current view has finished. In controlled-network replays the
+  whole walk at 20 Mbps took 5-25% less time to show its visible nodes on
+  Autzen (two replays) and 18% less on SoFi, and gaps on the SoFi pan route
+  were 14-22% shorter at 20, 50 and 100 Mbps. The one case it lost was the
+  Millsite pan route at 50 Mbps: visible nodes 7.5% (50 ms, one measurement
+  step) later, within run-to-run spread; no other case was more than 1%
+  slower. Up to 5% more bytes are fetched. Pass `prefetchIdleOnly: false`
+  for the previous behaviour.
 - `adaptiveMergeGap` is now on by default. In controlled-network replays
   it matched the best fixed gap on every dataset and link, was up to 17%
   faster than contiguous-only merging (Millsite, 100 ms), and did not slow
@@ -61,9 +70,43 @@ All notable changes to this project are documented here. This project follows
   and `maxPoints`. A small clip box now gets the detail the whole view used
   to spend the budget on. The test is conservative: a node that straddles a
   boundary is kept. (#228)
+- **`load()` checks every option before it fetches anything.** The checks
+  the live setters make now also run on `load()`'s options, before the
+  hierarchy is read or a worker is spawned, and throw the same `RangeError`.
+  Newly rejected: `concurrency` that is not a positive integer or `'auto'`
+  (`0` left the data source with no workers, so nothing ever loaded;
+  ignored, and not checked, with an external pool), and a non-finite or
+  non-positive `sseThreshold` or `pixelSize`. `undefined` still means the
+  default.
+- Setting `sseThreshold` no longer runs a LoD pass on the spot; like the clip
+  setters, it marks the selection stale and requests a frame, and the next
+  throttled pass (at most `debounceMs` later) applies it. A slider bound to
+  it no longer runs one full pass per input event.
+- A node whose decode fails in the worker (a corrupt chunk) is no longer
+  retried; it is given up on like a settled 4xx. Worker timeouts, crashed
+  workers, allocation failures (`RangeError`) and a failed laz-perf init are
+  still retried with backoff, and a worker whose laz-perf init failed now
+  tries it again on its next task instead of failing every later decode.
+- The 30 s decode timeout now counts from when a task reaches a worker, not
+  from when it was queued, so a long decode backlog no longer times out
+  healthy tasks before they run.
 
 ### Fixed
 
+- **A node whose GPU upload failed stayed a hole until evicted.** The failed
+  node stayed in the cache, undrawn, and was never loaded again while the
+  view kept it selected. It now leaves the cache and is loaded again with the
+  same backoff as a failed fetch (1 s, doubling to 30 s, reset only once an
+  upload succeeds). Buffers made before the failure are freed instead of
+  leaked.
+- **Dark parts of 16-bit RGB files drawn up to 257x too bright.** Whether a
+  file's colour is 8- or 16-bit was guessed per node, from that node's
+  brightest channel, so a node whose colour all stayed at or below 255 in a
+  16-bit file was scaled as 8-bit. Nodes are now corrected in the shader once
+  any node shows the file is 16-bit, with no re-decode.
+- **Files with RGB fields that are all zero drawn black in `'rgb'` mode.**
+  These now get the classification palette, like files without RGB, until a
+  node with non-zero colour arrives.
 - **Points culled or clipped by the near/far planes after a large `heightOffset`.**
   Cesium culls each node, and the Eye-Dome Lighting composite, by a bounding
   sphere, and LoD selection, the per-frame visibility pass and the pick
@@ -137,6 +180,22 @@ All notable changes to this project are documented here. This project follows
   `RangeError` for NaN or Infinity (and the last two for values ≤ 0)
   instead of blanking the cloud with no error.
 - `PointSizeMode` is exported from the package entry point.
+- **`load()` left a worker pool running when an option was invalid.** The
+  pool was spawned before the options it was built with were checked, and a
+  `RangeError` from the constructor (e.g. `eyeDomeLightingRadius: 0`) left
+  its workers alive. Options are now checked first, and a pool `load()`
+  created itself is destroyed if construction or the initial camera framing
+  still throws. A pool passed in is never touched.
+- **`destroy()` left decode tasks queued in a shared `WorkerPool`.** They
+  ran for nobody and held the pool's workers; they are now cancelled.
+- **`destroy()` after `viewer.destroy()` threw and stopped half-way.**
+  Removing primitives from the destroyed scene raised a `DeveloperError`, and
+  the EDL and picking resources were never released. Nodes are now destroyed
+  directly when the viewer is gone, and every teardown step runs even if an
+  earlier one throws.
+- With `maxCompressedCacheBytes` at its default `0`, every fetched chunk was
+  still copied into the compressed-bytes cache and dropped; it is no longer
+  copied.
 - **Setting `intensityRange = undefined` after loading saturated the
   intensity colouring.** Returning to the automatic range restarted it at
   `[0, 1]` and only widened it for nodes decoded afterwards, so nodes already
@@ -168,6 +227,62 @@ All notable changes to this project are documented here. This project follows
   page scrolling under the height-offset control's wheel handler (React's
   `onWheel` is passive, so `preventDefault()` did nothing), and requests the
   Ion satellite imagery only when it is selected, instead of at startup.
+- **Nodes culled too early when horizontal and vertical units differ.** Node
+  bounding spheres took their radius from `xyFactor` alone, but heights are
+  scaled by `zFactor`. With US-foot horizontal and metre vertical units the
+  sphere was about half the size of the node's box, so nodes at the edge of
+  the view were culled while still on screen and screen-space error came out
+  low. The radius now covers the box for any `xyFactor`/`zFactor`; datasets
+  where the two are equal get exactly the previous spheres.
+- **LoD with a `PerspectiveOffCenterFrustum`.** Screen-space error used a
+  fixed 60° field of view for it instead of the one its `top`, `bottom` and
+  `near` give, and with `skipIdleLoD` a change to only its
+  `left`/`right`/`top`/`bottom` did not count as a view change, so no LoD
+  pass followed it.
+- **Wrong definitions in the built-in EPSG table.** Checked against PROJ's
+  `projinfo`, 26 entries did not match their code. Most US State Plane (m)
+  codes in them held a neighbouring zone: 32118 had Connecticut instead of
+  New York Long Island, 32137-32139 had Utah instead of Texas, and likewise
+  32153-32155, 32158-32161, 26971-26972, 26979-26983, 26988-26989 and 32112.
+  2226 held California zone 1, 26931 (Alaska zone 1) used transverse instead
+  of oblique Mercator, and 2993, 26961-26962 and 28992 had wrong parameters.
+  The zones those entries meant are added under their own codes (26956,
+  26957, 26973-26974, 26984, 32142-32144, 32152, 32156-32157). 32160 (no
+  such CRS) and 6693-6696 (vertical/compound CRSs, not JGD2011 UTM) are
+  removed.
+- **WKT2 compound CRSs were not detected.** A `COMPOUNDCRS[PROJCRS[...],
+  VERTCRS[...]]` was handed to proj4 whole and failed, so the load needed a
+  manual `projDef`. Its horizontal part is now used, as for WKT1 `COMPD_CS`,
+  and a compound over `GEOGCRS` is recognised as geographic.
+- **A geographic compound CRS ignored its vertical unit.** NAD83 + NAVD88
+  height (ftUS) put heights 3.28 times too high; `zFactor` now comes from the
+  vertical CRS. A geographic CRS on another datum (NAD27, Tokyo, Korean 1985)
+  is still read as WGS84, but now logs a warning that no datum shift is
+  applied.
+- **An explicit `proj` without `projDef` was replaced by the detected CRS.**
+  It now overrides detection, as documented. An `EPSG:` code in the built-in
+  table gets its `projDef` from there; a name neither proj4 nor the table
+  knows fails the load with an error asking for `projDef`.
+- **Decode workers kept a stale definition for a reused `proj` name.** Two
+  data sources sharing a worker pool with the same `proj` but different
+  `projDef`s both decoded with whichever was registered first.
+- **One 429 from a throttling CDN could drop a node or a hierarchy subtree for
+  the session.** 408 and 429 counted as settled 4xx answers, so a node gave up
+  for good and a hierarchy page was dropped with everything under it. Both are
+  now retried like a 5xx, and a `Retry-After` in seconds (capped at 30 s) is
+  waited out before the next attempt.
+- **A range past the end of the file was retried as if transient.** A `206`
+  whose body ended short of the range now fails the node at once. A
+  connection dropped mid-body is still retried.
+- **A stalled hierarchy page load hid its subtree for the session.** Page
+  requests had no timeout, so a connection that stopped sending kept the page
+  marked as loading and it was never asked for again. They now get the same
+  20 s idle timeout as node requests, ending as a retryable failure, and
+  `destroy()` aborts the ones in flight.
+- **A failed hierarchy page was not retried under `requestRenderMode` while
+  the camera stood still.** Nothing rendered the pass that would retry it. The
+  data source now requests a frame when the page's backoff ends, as it does
+  for failed nodes.
 
 ## [1.4.3] - 2026-11-16
 
