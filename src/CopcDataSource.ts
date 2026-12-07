@@ -274,6 +274,10 @@ export class CopcDataSource {
         this._lodDirty = true;
         void this._updateLoD();
       },
+      () => {
+        this._lodDirty = true;
+        this._viewer.scene.requestRender();
+      },
     );
     this._rangeFetcher = new RangeFetcher(
       url,
@@ -963,6 +967,7 @@ export class CopcDataSource {
     this._removeMoveStartListener();
     clearTimeout(this._trailingFrame);
     this._rangeFetcher.destroy();
+    this._pager.destroy();
     if (this._ownsPool) this._workerPool.destroy();
     this._nodeCache.destroy();
     this._compressedBytes.clear();

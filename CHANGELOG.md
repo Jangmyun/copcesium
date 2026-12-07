@@ -165,6 +165,23 @@ All notable changes to this project are documented here. This project follows
   `[0, 1]` and only widened it for nodes decoded afterwards, so nodes already
   on screen stayed white until a brighter one arrived. The automatic range now
   restarts from the brightest intensity loaded so far.
+- **One 429 from a throttling CDN could drop a node or a hierarchy subtree for
+  the session.** 408 and 429 counted as settled 4xx answers, so a node gave up
+  for good and a hierarchy page was dropped with everything under it. Both are
+  now retried like a 5xx, and a `Retry-After` in seconds (capped at 30 s) is
+  waited out before the next attempt.
+- **A range past the end of the file was retried as if transient.** A `206`
+  whose body ended short of the range now fails the node at once. A
+  connection dropped mid-body is still retried.
+- **A stalled hierarchy page load hid its subtree for the session.** Page
+  requests had no timeout, so a connection that stopped sending kept the page
+  marked as loading and it was never asked for again. They now get the same
+  20 s idle timeout as node requests, ending as a retryable failure, and
+  `destroy()` aborts the ones in flight.
+- **A failed hierarchy page was not retried under `requestRenderMode` while
+  the camera stood still.** Nothing rendered the pass that would retry it. The
+  data source now requests a frame when the page's backoff ends, as it does
+  for failed nodes.
 
 ## [1.4.3] - 2026-11-16
 

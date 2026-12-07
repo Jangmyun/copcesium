@@ -7,14 +7,14 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { fetchPartial } from './rangeRequest';
+import { readRange } from './rangeRequest';
 
 /**
  * Byte accounting for one COPC file.
  *
  * The library reaches the same file over four separate paths — the
  * Range-support probe and `Copc.create()`/`Copc.loadHierarchyPage()` in
- * `hierarchy.ts`, the sub-page loads in `CopcDataSource`, and node point data
+ * `hierarchy.ts`, the sub-page loads in `HierarchyPager`, and node point data
  * in `RangeFetcher`. Counting only the last one (the obvious place, since it's
  * the only path this project wrote itself) would silently omit the header and
  * every hierarchy page, which is exactly the kind of hole that makes a
@@ -31,8 +31,8 @@ import { fetchPartial } from './rangeRequest';
  * link went to work that was thrown away.
  *
  * Bytes for an attempt that never completed are the bytes it *asked for*: the
- * body is read in one `arrayBuffer()` call, so how much of it had arrived when
- * the attempt ended is not known. `abortedAfterHeaders` tells the two kinds of
+ * body's chunks are not tallied as they arrive, so how much of it had arrived
+ * when the attempt ended is not known. `abortedAfterHeaders` tells the two kinds of
  * abort apart — one that ended before the server answered moved little or
  * nothing, one that ended mid-body may have moved most of the span.
  */
@@ -164,27 +164,33 @@ export function parseContentRangeTotal(header: string | null): number | undefine
  * rather than a throw — see #139. Passing this instead fixes that for every
  * caller, and is the only way to make those paths countable at all.
  *
- * Deliberately single-attempt: `CopcDataSource._loadPage()` owns the retry
+ * Each request goes through `readRange()`, so it gets the same idle timeout as
+ * node fetches (a stalled page load ends as a retryable `TimeoutError` instead
+ * of staying pending forever) and is aborted with `signal`.
+ *
+ * Deliberately single-attempt: `HierarchyPager.loadPage()` owns the retry
  * count and backoff for hierarchy pages, and retrying here too would multiply
  * the two together.
  */
 export function createCountingGetter(
   url: string,
   counter: TransferCounter,
+  signal?: AbortSignal,
+  idleTimeoutMs?: number,
 ): (begin: number, end: number) => Promise<Uint8Array> {
   return async (begin: number, end: number): Promise<Uint8Array> => {
-    const response = await fetchPartial(
-      url,
-      begin,
-      end,
-      (status) =>
+    const { response, bytes } = await readRange(url, begin, end, {
+      describe: (status) =>
         `copcesium: server returned HTTP ${status} for bytes=${begin}-${end - 1} of ${url} (expected 206 Partial Content)`,
-    );
+      label: 'copcesium',
+      idleTimeoutMs,
+      signal,
+    });
     if (counter.fileBytes === 0) {
       const total = parseContentRangeTotal(response.headers?.get('Content-Range') ?? null);
       if (total !== undefined) counter.setFileBytes(total);
     }
     counter.record(begin, end);
-    return new Uint8Array(await response.arrayBuffer());
+    return bytes;
   };
 }
