@@ -142,6 +142,18 @@ All notable changes to this project are documented here. This project follows
   `[0, 1]` and only widened it for nodes decoded afterwards, so nodes already
   on screen stayed white until a brighter one arrived. The automatic range now
   restarts from the brightest intensity loaded so far.
+- **Nodes culled too early when horizontal and vertical units differ.** Node
+  bounding spheres took their radius from `xyFactor` alone, but heights are
+  scaled by `zFactor`. With US-foot horizontal and metre vertical units the
+  sphere was about half the size of the node's box, so nodes at the edge of
+  the view were culled while still on screen and screen-space error came out
+  low. The radius now covers the box for any `xyFactor`/`zFactor`; datasets
+  where the two are equal get exactly the previous spheres.
+- **LoD with a `PerspectiveOffCenterFrustum`.** Screen-space error used a
+  fixed 60° field of view for it instead of the one its `top`, `bottom` and
+  `near` give, and with `skipIdleLoD` a change to only its
+  `left`/`right`/`top`/`bottom` did not count as a view change, so no LoD
+  pass followed it.
 
 ## [1.4.3] - 2026-11-16
 

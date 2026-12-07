@@ -9,15 +9,37 @@
 
 import * as Cesium from 'cesium';
 
-// Camera.frustum is PerspectiveFrustum | PerspectiveOffCenterFrustum | OrthographicFrustum;
-// only PerspectiveFrustum exposes fovy. The other two aren't used for this library's default
-// scene setup, so we fall back to a typical 60° vertical FOV rather than threading an explicit
-// fovy option through every call site.
+// Camera.frustum is PerspectiveFrustum | PerspectiveOffCenterFrustum | OrthographicFrustum.
+// A PerspectiveFrustum exposes fovy, and an off-center one's top/bottom/near give it (see
+// getFovy). An OrthographicFrustum has no field of view at all — its screen-space error does not
+// fall with distance — so it falls back to a typical 60° vertical FOV rather than threading an
+// explicit fovy option through every call site.
 export const DEFAULT_FOVY = Cesium.Math.toRadians(60);
 
-/** Vertical field of view of `frustum`, or the 60° default when it has none. */
+/**
+ * Vertical field of view of `frustum`, or the 60° default when it has none.
+ *
+ * For a `PerspectiveOffCenterFrustum` this is the symmetric angle with the
+ * same vertical extent, `2 * atan((top - bottom) / (2 * near))`: `sseScale`
+ * only uses `fovy` through `2 * tan(fovy / 2)`, the view's height at unit
+ * distance, which for an off-center frustum is `(top - bottom) / near`. So
+ * this angle gives the exact pixels per unit wherever the window sits.
+ */
 export function getFovy(frustum: Cesium.Camera['frustum']): number {
-  return (frustum instanceof Cesium.PerspectiveFrustum ? frustum.fovy : undefined) ?? DEFAULT_FOVY;
+  if (frustum instanceof Cesium.PerspectiveFrustum) return frustum.fovy ?? DEFAULT_FOVY;
+  if (frustum instanceof Cesium.PerspectiveOffCenterFrustum) {
+    const { top, bottom, near } = frustum;
+    if (
+      top !== undefined &&
+      bottom !== undefined &&
+      near !== undefined &&
+      near > 0 &&
+      top > bottom
+    ) {
+      return 2 * Math.atan((top - bottom) / (2 * near));
+    }
+  }
+  return DEFAULT_FOVY;
 }
 
 /** Pixels per unit of (size / distance) for a viewport of `viewportHeight` at `fovy`. */

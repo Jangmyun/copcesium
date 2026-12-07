@@ -58,6 +58,56 @@ describe('getNodeBoundingSphere', () => {
 
     expect(sphere.radius).toBeCloseTo(10 * 0.3048 * Math.sqrt(3));
   });
+
+  it('keeps the previous radius exactly when zFactor equals xyFactor', () => {
+    for (const factor of [1, 0.3048, 1200 / 3937]) {
+      const implicit = getNodeBoundingSphere(
+        '2-1-3-0',
+        { x: 0, y: 0, z: 0 },
+        10,
+        identityProject,
+        factor,
+      );
+      const explicit = getNodeBoundingSphere(
+        '2-1-3-0',
+        { x: 0, y: 0, z: 0 },
+        10,
+        identityProject,
+        factor,
+        factor,
+      );
+      expect(implicit.radius).toBe(2.5 * factor * Math.sqrt(3));
+      expect(explicit.radius).toBe(implicit.radius);
+    }
+  });
+
+  // `project` scales x/y and z separately, so the node's cube is a box in metres.
+  it.each([
+    [0.3048, 1],
+    [1, 0.3048],
+    [1200 / 3937, 1],
+  ])('contains every corner of the node box with xyFactor %d and zFactor %d', (xy, z) => {
+    const rootCenter = { x: 40, y: -20, z: 7 };
+    const rootHalfSize = 16;
+    const project: ProjectToCartesian = (px, py, pz) =>
+      new Cesium.Cartesian3(px * xy, py * xy, pz * z);
+    for (const key of ['0-0-0-0', '1-1-0-1', '3-5-2-7']) {
+      const sphere = getNodeBoundingSphere(key, rootCenter, rootHalfSize, project, xy, z);
+      const [level, xi, yi, zi] = key.split('-').map(Number);
+      const h = rootHalfSize / 2 ** level;
+      const cx = rootCenter.x - rootHalfSize + (2 * xi + 1) * h;
+      const cy = rootCenter.y - rootHalfSize + (2 * yi + 1) * h;
+      const cz = rootCenter.z - rootHalfSize + (2 * zi + 1) * h;
+      let farthest = 0;
+      for (let i = 0; i < 8; i++) {
+        const corner = project(cx + (i & 1 ? h : -h), cy + (i & 2 ? h : -h), cz + (i & 4 ? h : -h));
+        farthest = Math.max(farthest, Cesium.Cartesian3.distance(corner, sphere.center));
+      }
+      expect(farthest).toBeLessThanOrEqual(sphere.radius * (1 + 1e-12));
+      // Tight: the corners are the half-diagonal away, not a looser bound.
+      expect(farthest).toBeCloseTo(sphere.radius, 9);
+    }
+  });
 });
 
 describe('shiftSphereUp', () => {

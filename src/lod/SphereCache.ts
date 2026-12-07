@@ -39,6 +39,7 @@ export class SphereCache {
     private readonly _rootHalfSize: number,
     private readonly _project: ProjectToCartesian,
     private readonly _xyFactor: number,
+    private readonly _zFactor: number = _xyFactor,
   ) {}
 
   /** The backing map, read by tests that check eviction. */
@@ -81,7 +82,14 @@ export class SphereCache {
       this._cache.set(key, cached);
       return cached;
     }
-    const base = getNodeBoundingSphere(key, this._rootCenter, this._rootHalfSize, this._project, this._xyFactor);
+    const base = getNodeBoundingSphere(
+      key,
+      this._rootCenter,
+      this._rootHalfSize,
+      this._project,
+      this._xyFactor,
+      this._zFactor,
+    );
     const entry = { base, drawn: base, offset: 0 };
     this._cache.set(key, entry);
     if (this._cache.size > MAX_SPHERE_CACHE_SIZE) {

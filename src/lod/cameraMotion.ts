@@ -78,6 +78,13 @@ export interface CameraMotionOptions {
   metresPerRadian?: number;
   /** EMA factor for the per-horizon error, applied per matured prediction. Default 0.05. */
   errorAlpha?: number;
+  /**
+   * Score past predictions to weight `blend`. Default true. Costs a pose
+   * extrapolation and an error per horizon on every sample; a caller that only
+   * asks for the other hypotheses can turn it off, which leaves their results
+   * unchanged and `blend` at equal weights.
+   */
+  trackBlendErrors?: boolean;
 }
 
 interface Pending {
@@ -146,6 +153,7 @@ export class CameraMotionTracker {
   private readonly capMs: number;
   private readonly blendMode: CvMode;
   private readonly horizons: HorizonState[];
+  private readonly trackBlendErrors: boolean;
 
   private last: MotionSample | undefined;
   private velocity: Vec3 = ZERO; // m / ms
@@ -163,6 +171,7 @@ export class CameraMotionTracker {
     this.dampTauMs = options.dampTauMs ?? 300;
     this.capMs = options.capMs ?? 250;
     this.blendMode = options.blendMode ?? 'cv';
+    this.trackBlendErrors = options.trackBlendErrors ?? true;
     this.horizons = (options.horizonsMs ?? [250, 500, 1000, 2000]).map((horizonMs) => ({
       horizonMs,
       pending: [],
@@ -309,6 +318,7 @@ export class CameraMotionTracker {
   }
 
   private enqueue(sample: MotionSample): void {
+    if (!this.trackBlendErrors) return;
     for (const h of this.horizons) {
       h.pending.push({
         targetMs: sample.timeMs + h.horizonMs,
@@ -320,6 +330,7 @@ export class CameraMotionTracker {
 
   /** Scores pending predictions whose target time has been reached by `actual`. */
   private settle(actual: MotionSample): void {
+    if (!this.trackBlendErrors) return;
     for (const h of this.horizons) {
       let n = 0;
       while (n < h.pending.length && h.pending[n].targetMs <= actual.timeMs) n++;
