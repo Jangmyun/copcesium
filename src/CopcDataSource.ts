@@ -222,7 +222,11 @@ export class CopcDataSource {
    *  visible until its replacement is ready. */
   private _lodUnsettled = false;
   /** Feeds the predicted pose for `prefetchLookaheadMs`; unused when it is unset. */
-  private readonly _motion = new CameraMotionTracker({ dampTauMs: 150 });
+  private readonly _motion = new CameraMotionTracker({
+    dampTauMs: 150,
+    // Only 'damped' is ever predicted here; blend scoring would be per-frame waste.
+    trackBlendErrors: false,
+  });
   private _destroyed = false;
   private readonly _picker = new PointPicker();
 
@@ -244,6 +248,7 @@ export class CopcDataSource {
       hierarchy.rootHalfSize,
       project,
       options.xyFactor,
+      options.zFactor,
     );
     this._styleCtl = new StyleController(options, () => this._viewer.scene.requestRender());
     this._edl = new EyeDomeLighting(

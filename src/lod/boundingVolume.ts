@@ -25,12 +25,21 @@ export interface CameraView extends CameraPose {
 
 export type ProjectToCartesian = (x: number, y: number, z: number) => Cesium.Cartesian3;
 
+/**
+ * The sphere around node `key`'s cube. `xyFactor` and `zFactor` convert the
+ * cube's horizontal and vertical half-size from data units to metres; they
+ * are independent (US-ft horizontal over metre vertical is common), so the
+ * cube is a box in metres and the radius is its half-diagonal,
+ * `h * sqrt(2 * xyFactor^2 + zFactor^2)`. `zFactor` defaults to `xyFactor`,
+ * which gives the cube's `h * xyFactor * sqrt(3)`.
+ */
 export function getNodeBoundingSphere(
   key: string,
   rootCenter: { x: number; y: number; z: number },
   rootHalfSize: number,
   project: ProjectToCartesian,
   xyFactor = 1,
+  zFactor = xyFactor,
 ): Cesium.BoundingSphere {
   const [level, xi, yi, zi] = parseKey(key);
   const nodeHalfSize = rootHalfSize / Math.pow(2, level);
@@ -40,7 +49,10 @@ export function getNodeBoundingSphere(
   const cz = rootCenter.z - rootHalfSize + (2 * zi + 1) * nodeHalfSize;
 
   const center = project(cx, cy, cz);
-  const radius = nodeHalfSize * xyFactor * Math.sqrt(3);
+  const radius =
+    xyFactor === zFactor
+      ? nodeHalfSize * xyFactor * Math.sqrt(3)
+      : nodeHalfSize * Math.sqrt(2 * xyFactor * xyFactor + zFactor * zFactor);
 
   return new Cesium.BoundingSphere(center, radius);
 }
