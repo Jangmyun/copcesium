@@ -159,6 +159,20 @@ describe('convertNode', () => {
     expect(proj4Forward).toHaveBeenCalledWith([200000, 600000]);
   });
 
+  it('re-registers a proj name when a data source sharing the pool gives it another projDef', async () => {
+    loadPointDataView.mockResolvedValue(makeView({ X: [1], Y: [1], Z: [0] }));
+    proj4Defs.mockClear();
+
+    await convertNode({ ...BASE_PAYLOAD, proj: 'TEST:shared', projDef: '+proj=a' });
+    await convertNode({ ...BASE_PAYLOAD, proj: 'TEST:shared', projDef: '+proj=b' });
+    await convertNode({ ...BASE_PAYLOAD, proj: 'TEST:shared', projDef: '+proj=b' });
+
+    expect(proj4Defs.mock.calls).toEqual([
+      ['TEST:shared', '+proj=a'],
+      ['TEST:shared', '+proj=b'],
+    ]);
+  });
+
   it('throws when proj4 produces a non-finite coordinate', async () => {
     loadPointDataView.mockResolvedValueOnce(makeView({ X: [1], Y: [1], Z: [0] }));
     proj4Forward.mockReturnValueOnce([NaN, 38]);

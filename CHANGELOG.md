@@ -165,6 +165,33 @@ All notable changes to this project are documented here. This project follows
   `[0, 1]` and only widened it for nodes decoded afterwards, so nodes already
   on screen stayed white until a brighter one arrived. The automatic range now
   restarts from the brightest intensity loaded so far.
+- **Wrong definitions in the built-in EPSG table.** Checked against PROJ's
+  `projinfo`, 26 entries did not match their code. Most US State Plane (m)
+  codes in them held a neighbouring zone: 32118 had Connecticut instead of
+  New York Long Island, 32137-32139 had Utah instead of Texas, and likewise
+  32153-32155, 32158-32161, 26971-26972, 26979-26983, 26988-26989 and 32112.
+  2226 held California zone 1, 26931 (Alaska zone 1) used transverse instead
+  of oblique Mercator, and 2993, 26961-26962 and 28992 had wrong parameters.
+  The zones those entries meant are added under their own codes (26956,
+  26957, 26973-26974, 26984, 32142-32144, 32152, 32156-32157). 32160 (no
+  such CRS) and 6693-6696 (vertical/compound CRSs, not JGD2011 UTM) are
+  removed.
+- **WKT2 compound CRSs were not detected.** A `COMPOUNDCRS[PROJCRS[...],
+  VERTCRS[...]]` was handed to proj4 whole and failed, so the load needed a
+  manual `projDef`. Its horizontal part is now used, as for WKT1 `COMPD_CS`,
+  and a compound over `GEOGCRS` is recognised as geographic.
+- **A geographic compound CRS ignored its vertical unit.** NAD83 + NAVD88
+  height (ftUS) put heights 3.28 times too high; `zFactor` now comes from the
+  vertical CRS. A geographic CRS on another datum (NAD27, Tokyo, Korean 1985)
+  is still read as WGS84, but now logs a warning that no datum shift is
+  applied.
+- **An explicit `proj` without `projDef` was replaced by the detected CRS.**
+  It now overrides detection, as documented. An `EPSG:` code in the built-in
+  table gets its `projDef` from there; a name neither proj4 nor the table
+  knows fails the load with an error asking for `projDef`.
+- **Decode workers kept a stale definition for a reused `proj` name.** Two
+  data sources sharing a worker pool with the same `proj` but different
+  `projDef`s both decoded with whichever was registered first.
 - **One 429 from a throttling CDN could drop a node or a hierarchy subtree for
   the session.** 408 and 429 counted as settled 4xx answers, so a node gave up
   for good and a hierarchy page was dropped with everything under it. Both are

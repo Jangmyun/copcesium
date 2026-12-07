@@ -101,7 +101,9 @@ function createBufferGetter(bytes: Uint8Array): Getter {
   return async () => bytes;
 }
 
-const registeredProjs = new Set<string>();
+// proj name -> the definition registered under it. Data sources sharing a
+// WorkerPool may reuse a name (EPSG:5186) with different definitions.
+const registeredProjs = new Map<string, string>();
 
 function tryGetter(view: View, name: string): View.Getter | undefined {
   try {
@@ -112,15 +114,16 @@ function tryGetter(view: View, name: string): View.Getter | undefined {
 }
 
 /**
- * Registers `projDef` with proj4 the first time a given `proj` is seen,
- * matching the module-level `registeredProjs` cache so repeat nodes on the
- * same CRS (the common case within one dataset) skip re-registration. Runs
- * once per node call, not once per point.
+ * Registers `projDef` with proj4 under `proj` unless that exact definition
+ * is already registered there, per the module-level `registeredProjs` cache,
+ * so repeat nodes on the same CRS (the common case within one dataset) skip
+ * re-registration while a different definition under the same name replaces
+ * the stale one. Runs once per node call, not once per point.
  */
 function registerProjIfNeeded(proj: string, projDef: string | null): void {
-  if (proj !== 'EPSG:4326' && projDef && !registeredProjs.has(proj)) {
+  if (proj !== 'EPSG:4326' && projDef && registeredProjs.get(proj) !== projDef) {
     proj4.defs(proj, projDef);
-    registeredProjs.add(proj);
+    registeredProjs.set(proj, projDef);
   }
 }
 
