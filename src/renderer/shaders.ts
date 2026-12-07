@@ -146,6 +146,7 @@ uniform float u_minPixelSize;
 uniform float u_maxPixelSize;
 uniform int u_colorMode;
 uniform vec2 u_intensityRange;  // raw LAS units, mapped to the ramp's 0..1
+uniform float u_rgbScale;       // 0 = no usable RGB; see PointCloudPrimitive._rgbScale
 uniform ivec4 u_classMask[2];   // 256-bit allow-list, one bit per classification code
 uniform float u_opacity;
 
@@ -188,7 +189,7 @@ void main() {
   } else if (u_colorMode == ${COLOR_MODE.elevation}) {
     rgb = elevationColor(elevation);
   } else {
-    rgb = color.rgb;
+    rgb = u_rgbScale > 0.0 ? color.rgb * u_rgbScale : classificationColor(c);
   }
 
   v_color = vec4(rgb, color.a * u_opacity);

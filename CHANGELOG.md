@@ -64,6 +64,14 @@ All notable changes to this project are documented here. This project follows
 
 ### Fixed
 
+- **Dark parts of 16-bit RGB files drawn up to 257x too bright.** Whether a
+  file's colour is 8- or 16-bit was guessed per node, from that node's
+  brightest channel, so a node whose colour all stayed at or below 255 in a
+  16-bit file was scaled as 8-bit. Nodes are now corrected in the shader once
+  any node shows the file is 16-bit, with no re-decode.
+- **Files with RGB fields that are all zero drawn black in `'rgb'` mode.**
+  These now get the classification palette, like files without RGB, until a
+  node with non-zero colour arrives.
 - **Points culled or clipped by the near/far planes after a large `heightOffset`.**
   Cesium culls each node, and the Eye-Dome Lighting composite, by a bounding
   sphere, and LoD selection, the per-frame visibility pass and the pick

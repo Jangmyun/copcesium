@@ -502,6 +502,7 @@ const renderData: NodeRenderData = {
   elevations: new Uint16Array([32768]),
   pointCount: 1,
   maxIntensity: 1000,
+  maxColor: 255,
 };
 
 describe('CopcDataSource update loop', () => {
