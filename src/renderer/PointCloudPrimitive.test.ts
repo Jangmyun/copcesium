@@ -121,6 +121,49 @@ describe('PointCloudPrimitive GPU-init timing', () => {
 
     expect(onGpuInit).not.toHaveBeenCalled();
   });
+
+  it('hands a GPU init failure to onGpuInitFailed instead of logging it, and stops drawing', () => {
+    const lost = new Error('context lost');
+    vi.mocked(Cesium.VertexArray as unknown as () => void).mockImplementationOnce(function () {
+      throw lost;
+    });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const onGpuInitFailed = vi.fn();
+    const primitive = new PointCloudPrimitive(renderData, sphere, style, undefined, {
+      onGpuInitFailed,
+    });
+    const commands = frame();
+
+    primitive.update(commands);
+    primitive.update(commands);
+
+    expect(onGpuInitFailed).toHaveBeenCalledExactlyOnceWith(lost);
+    expect(error).not.toHaveBeenCalled();
+    expect(commands.commandList).toHaveLength(0);
+  });
+
+  // Before the vertex array owns them, nothing else would ever free them.
+  it('frees the buffers it made when the init fails partway', () => {
+    const made: { destroy: ReturnType<typeof vi.fn> }[] = [];
+    const createVertexBuffer = vi.mocked(
+      Cesium.Buffer.createVertexBuffer as unknown as () => unknown,
+    );
+    createVertexBuffer.mockImplementation(() => {
+      if (made.length === 3) throw new Error('out of memory');
+      const buffer = { destroy: vi.fn() };
+      made.push(buffer);
+      return buffer;
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      new PointCloudPrimitive(renderData, sphere, style).update(frame());
+    } finally {
+      createVertexBuffer.mockImplementation(() => ({}));
+    }
+
+    expect(made).toHaveLength(3);
+    for (const buffer of made) expect(buffer.destroy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('PointCloudPrimitive.preparePickCommand', () => {

@@ -137,6 +137,87 @@ describe('LoadScheduler eye-dome lighting', () => {
   });
 });
 
+describe('LoadScheduler GPU init failure', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  // A node whose upload failed used to stay cached, undrawn, until LRU
+  // pushed it out: a hole on screen for as long as the view stayed put.
+  it('drops the node from the cache and backs off before loading it again', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const loadNode = await import('./loadNode');
+    const primitive = { show: false, destroy: vi.fn() };
+    const create = vi.spyOn(loadNode, 'createNodePrimitive').mockResolvedValue(primitive as never);
+    const cached = new Map<string, { primitive: unknown }>();
+    const nodeCache = {
+      set: vi.fn((key: string, node: { primitive: unknown }) => cached.set(key, node)),
+      peek: (key: string) => cached.get(key),
+      delete: vi.fn((key: string) => cached.delete(key)),
+    };
+    const requestRender = vi.fn();
+    const scheduler = new LoadScheduler({
+      options: {
+        decodeBackpressure: false,
+        prefetchIdleOnly: false,
+        preUploadHidden: false,
+        proj: 'EPSG:4326',
+        projDef: null,
+        geoidOffset: 0,
+        zFactor: 1,
+      },
+      viewer: { scene: { primitives: { add: vi.fn() }, requestRender } },
+      copc: { header: { min: [0, 0, 0], max: [0, 0, 1] } },
+      nodes: { k: { pointCount: 1, pointDataOffset: 0, pointDataLength: 1 } },
+      rangeFetcher: {
+        fetch: () => Object.assign(Promise.resolve(new Uint8Array(1)), { cancel: () => {} }),
+      },
+      workerPool: {
+        run: () =>
+          Object.assign(Promise.resolve({ pointCount: 1, maxIntensity: 0 }), { cancel: () => {} }),
+      },
+      nodeCache,
+      stages: { record: () => {} },
+      style: { style: {}, growAutoIntensityRange: () => {}, growColorRange: () => {} },
+      getSphere: () => ({}),
+      isDestroyed: () => false,
+      isSelected: () => true,
+      onSettled: () => {},
+    } as unknown as LoadSchedulerDeps);
+    const failUpload = async () => {
+      await scheduler.load('k');
+      const gpu = create.mock.lastCall![4] as { onGpuInitFailed: (err: unknown) => void };
+      gpu.onGpuInitFailed(new Error('context lost'));
+      await Promise.resolve(); // the drop waits out the frame in a microtask
+    };
+
+    await failUpload();
+    expect(nodeCache.delete).toHaveBeenCalledExactlyOnceWith('k');
+    expect(scheduler.isHeldBack('k')).toBe(true);
+    requestRender.mockClear();
+    vi.advanceTimersByTime(1000);
+    expect(scheduler.isHeldBack('k')).toBe(false);
+    expect(requestRender).toHaveBeenCalled();
+
+    // Failing again doubles the wait: a successful decode does not reset it.
+    await failUpload();
+    vi.advanceTimersByTime(1000);
+    expect(scheduler.isHeldBack('k')).toBe(true);
+    vi.advanceTimersByTime(1000);
+    expect(scheduler.isHeldBack('k')).toBe(false);
+
+    // Only a node that reached the GPU clears the streak.
+    await scheduler.load('k');
+    const onGpuInit = create.mock.lastCall![3] as (start: number, end: number) => void;
+    onGpuInit(0, 1);
+    await failUpload();
+    vi.advanceTimersByTime(1000);
+    expect(scheduler.isHeldBack('k')).toBe(false);
+  });
+});
+
 describe('LoadScheduler compressed-bytes cache', () => {
   // Decode ends the load with an AbortError, so only the fetch path is exercised.
   function makeLoader(cached: Uint8Array | undefined) {

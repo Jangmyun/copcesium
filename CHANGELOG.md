@@ -73,6 +73,12 @@ All notable changes to this project are documented here. This project follows
 
 ### Fixed
 
+- **A node whose GPU upload failed stayed a hole until evicted.** The failed
+  node stayed in the cache, undrawn, and was never loaded again while the
+  view kept it selected. It now leaves the cache and is loaded again with the
+  same backoff as a failed fetch (1 s, doubling to 30 s, reset only once an
+  upload succeeds). Buffers made before the failure are freed instead of
+  leaked.
 - **Dark parts of 16-bit RGB files drawn up to 257x too bright.** Whether a
   file's colour is 8- or 16-bit was guessed per node, from that node's
   brightest channel, so a node whose colour all stayed at or below 255 in a

@@ -131,6 +131,15 @@ export class NodeCache {
     this._evictOverBudget();
   }
 
+  /** Drops one node through `onEvict`, outside the budget (not an eviction). */
+  delete(key: string): void {
+    const node = this.nodes.get(key);
+    if (node === undefined) return;
+    this.nodes.delete(key);
+    this.bytes -= this._nodeBytes(node);
+    this.onEvict(key, node);
+  }
+
   /**
    * Replaces the set of nodes currently protected from eviction, and marks
    * those nodes as used.
