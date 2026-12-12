@@ -5,6 +5,8 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+## [1.4.4] - 2026-12-12
+
 ### Added
 
 - The advanced viewer gains a **Measure** tab: click points on the cloud to
